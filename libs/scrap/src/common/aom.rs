@@ -316,6 +316,16 @@ impl EncoderApi for AomEncoder {
         Ok(())
     }
 
+    fn hold_best_quality(&mut self, ratio: f32) -> ResultType<bool> {
+        let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+        let (q_min, _) = Self::calc_q_values(ratio);
+        c.rc_min_quantizer = q_min;
+        c.rc_max_quantizer = q_min;
+        c.rc_target_bitrate = Self::bitrate(self.width as _, self.height as _, ratio);
+        call_aom!(aom_codec_enc_config_set(&mut self.ctx, &c));
+        Ok(true)
+    }
+
     fn request_keyframe(&mut self) -> bool {
         self.force_keyframe = true;
         true
@@ -733,6 +743,39 @@ mod tests {
         ] {
             assert_eq!(webrtc::tile_log2(threads), expected, "threads={threads}");
         }
+    }
+
+    /// The refinement of a still screen: the quantizer is held at the lower one of the ratio
+    /// until the quality is set again.
+    #[test]
+    fn hold_best_quality_pins_the_quantizer_until_the_quality_is_set() {
+        let ratio = 1.0 / 3.0;
+        let mut encoder = AomEncoder::new_with_tuning(
+            AomEncoderConfig {
+                width: 640,
+                height: 360,
+                quality: ratio,
+                fps: 10,
+                keyframe_interval: None,
+            },
+            false,
+            AomEncoderTuning {
+                threads: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let range = |encoder: &AomEncoder| {
+            let config = unsafe { *encoder.ctx.config.enc };
+            (config.rc_min_quantizer, config.rc_max_quantizer)
+        };
+        let (q_min, q_max) = AomEncoder::calc_q_values(ratio);
+        assert!(q_min < q_max);
+        assert_eq!(range(&encoder), (q_min, q_max));
+        assert!(encoder.hold_best_quality(ratio).unwrap());
+        assert_eq!(range(&encoder), (q_min, q_min));
+        encoder.set_quality(ratio).unwrap();
+        assert_eq!(range(&encoder), (q_min, q_max));
     }
 
     fn decoded_tile_info(width: u32, height: u32, threads: u32) -> aom_tile_info {

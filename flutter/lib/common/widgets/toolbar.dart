@@ -539,7 +539,8 @@ Future<List<TRadioMenu<String>>> toolbarImageQuality(
       final videoProfile = await SessionPeerSettingsRepository.forSession(
         ffi.sessionId,
       ).read(SessionPeerSettingsRegistry.videoProfile);
-      if (videoProfile == kVideoProfileMovie) {
+      // The Movie and Text profiles belong to the custom quality.
+      if (videoProfile != kVideoProfileStandard) {
         await bind.sessionSetVideoProfile(
             sessionId: ffi.sessionId, value: kVideoProfileStandard);
       }
