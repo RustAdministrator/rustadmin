@@ -752,6 +752,15 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Message(msg));
     }
 
+    pub fn set_text_options(&self, grayscale: bool, bitrate_kbps: u32) {
+        let msg = self
+            .lc
+            .write()
+            .unwrap()
+            .set_text_options(grayscale, bitrate_kbps, true);
+        self.send(Data::Message(msg));
+    }
+
     pub fn set_capture_backend(&self, value: String) {
         let msg = self.lc.write().unwrap().set_capture_backend(value, true);
         self.send(Data::Message(msg));

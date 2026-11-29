@@ -307,6 +307,8 @@ struct QosUpdate {
     ratio_changed: bool,
     previous_bitrate: u32,
     current_bitrate: u32,
+    /// Text profile with grayscale on: drop the colour before encoding.
+    text_grayscale: bool,
 }
 
 fn capture_frame_label(frame: &scrap::Frame<'_>) -> &'static str {
@@ -2687,22 +2689,70 @@ mod tests {
                 });
                 let current_hq = profile == HwEncoderProfile::HighQuality;
                 assert!(!encoder_settings_changed(
-                    format, format, &config, current_hq
+                    format, format, &config, current_hq, false
                 ));
                 assert!(encoder_settings_changed(
                     format,
                     format,
                     &config,
-                    !current_hq
+                    !current_hq,
+                    false
                 ));
                 assert!(encoder_settings_changed(
                     format,
                     CodecFormat::VP9,
                     &config,
-                    current_hq
+                    current_hq,
+                    false
                 ));
             }
         }
+    }
+
+    /// The Text profile moves an AV1 session from the hardware encoder (NVENC, without palette
+    /// and IntraBC) to libaom, and leaves libaom alone.
+    #[cfg(feature = "hwcodec")]
+    #[test]
+    fn the_text_profile_switches_hardware_av1_to_libaom() {
+        use super::encoder_settings_changed;
+        use scrap::{
+            aom::AomEncoderConfig,
+            codec::EncoderCfg,
+            hwcodec::{HwEncoderProfile, HwRamEncoderConfig},
+            CodecFormat,
+        };
+
+        let nvenc = EncoderCfg::HWRAM(HwRamEncoderConfig {
+            name: "av1_nvenc".to_owned(),
+            mc_name: None,
+            width: 2560,
+            height: 1440,
+            quality: 0.33,
+            fps: 10,
+            keyframe_interval: None,
+            profile: HwEncoderProfile::Default,
+        });
+        let libaom = EncoderCfg::AOM(AomEncoderConfig {
+            width: 2560,
+            height: 1440,
+            quality: 0.33,
+            fps: 10,
+            keyframe_interval: None,
+        });
+        let av1 = CodecFormat::AV1;
+        assert!(encoder_settings_changed(av1, av1, &nvenc, false, true));
+        assert!(!encoder_settings_changed(av1, av1, &libaom, false, true));
+        // Outside the profile the hardware encoder stays.
+        assert!(!encoder_settings_changed(av1, av1, &nvenc, false, false));
+    }
+
+    #[test]
+    fn text_profile_ratio_is_the_bitrate_target_over_the_base() {
+        use super::text_profile_ratio;
+        // 2560x1440 has a base of 3000 kbit/s.
+        assert!((text_profile_ratio(1_000, (2560, 1440)) - 1.0 / 3.0).abs() < 1e-4);
+        // A smaller screen needs a larger share of its smaller base for the same target.
+        assert!(text_profile_ratio(1_000, (1280, 720)) > text_profile_ratio(1_000, (2560, 1440)));
     }
 
     #[test]
@@ -3636,7 +3686,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         .as_ref()
         .map(|controller| Duration::from_secs_f64(1.0 / f64::from(controller.current_tier())))
         .unwrap_or_else(|| video_qos.spf(&service_name));
-    let mut quality = video_qos.ratio(&service_name);
+    let mut quality = text_capped_ratio(&mut video_qos, &service_name, (c.width, c.height));
     let record_incoming = config::option2bool(
         "allow-auto-record-incoming",
         &Config::get_option("allow-auto-record-incoming"),
@@ -3879,6 +3929,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut second_instant,
             &service_name,
             &sp,
+            (c.width, c.height),
         )?;
         if let Some(pacer) = movie_pacer.as_ref() {
             spf = pacer.period;
@@ -4302,7 +4353,13 @@ fn run(vs: VideoService) -> ResultType<()> {
         }
         let negotiated_codec = Encoder::negotiated_codec();
         let requested_hq = Encoder::high_quality_profile_required();
-        if encoder_settings_changed(codec_format, negotiated_codec, &encoder_cfg, requested_hq) {
+        if encoder_settings_changed(
+            codec_format,
+            negotiated_codec,
+            &encoder_cfg,
+            requested_hq,
+            Encoder::text_profile_active(),
+        ) {
             log::info!(
                 "diag video service codec/profile switch requested: service={}, source={:?}, display_idx={}, {:?} -> {:?}, usable={:?}, current_cfg={:?}, hardware={}, bitrate={}, requested_hq={}",
                 sp.name(),
@@ -4632,7 +4689,12 @@ fn run(vs: VideoService) -> ResultType<()> {
                     }
 
                     let encode_pipeline_started = Instant::now();
-                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    let frame = frame.to_with(
+                        encoder.yuvfmt(),
+                        &mut yuv,
+                        &mut mid_data,
+                        qos_update.text_grayscale,
+                    )?;
                     // Capturers report equal desktop frames as WouldBlock and
                     // only return Ok for a dirty frame. Texture capturers use
                     // their source dirty events, so do not read back or cache
@@ -5055,8 +5117,12 @@ fn encoder_settings_changed(
     requested: CodecFormat,
     config: &EncoderCfg,
     requested_hq: bool,
+    text_profile: bool,
 ) -> bool {
-    current != requested || config.is_high_quality() != requested_hq
+    current != requested
+        || config.is_high_quality() != requested_hq
+        // The Text profile encodes with software AV1 (libaom, tuned for screen content).
+        || (text_profile && requested == CodecFormat::AV1 && !matches!(config, EncoderCfg::AOM(_)))
 }
 
 fn hq_reference_refresh_eligible(encoder_cfg: &EncoderCfg, codec_format: CodecFormat) -> bool {
@@ -5739,6 +5805,23 @@ fn custom_quality_remakes_fixed_encoder() -> bool {
     Config::get_option(hbb_common::config::keys::OPTION_CUSTOM_QUALITY_REMAKES_FIXED_ENCODER) != "N"
 }
 
+/// The encoder quality ratio for the Text profile's bitrate target at this capture size. The
+/// encoders' bitrate is `base_bitrate(width, height) * ratio`.
+fn text_profile_ratio(bitrate_kbps: u32, (width, height): (usize, usize)) -> f32 {
+    let base = scrap::codec::base_bitrate(width as u32, height as u32).max(1);
+    bitrate_kbps as f32 / base as f32
+}
+
+/// The quality ratio of a display. In the Text profile it does not go above the bitrate
+/// target; the QoS may still go below it when the network needs less.
+fn text_capped_ratio(video_qos: &mut VideoQoS, name: &str, capture_size: (usize, usize)) -> f32 {
+    let ratio = video_qos.ratio(name);
+    match video_qos.text_bitrate_kbps(name) {
+        Some(kbps) => ratio.min(text_profile_ratio(kbps, capture_size)),
+        None => ratio,
+    }
+}
+
 fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
@@ -5748,6 +5831,7 @@ fn check_qos(
     second_instant: &mut Instant,
     name: &str,
     sp: &GenericService,
+    capture_size: (usize, usize),
 ) -> ResultType<QosUpdate> {
     let update_display = second_instant.elapsed() > Duration::from_secs(1);
     let subscriber_ids = update_display.then(|| sp.subscriber_ids());
@@ -5760,7 +5844,7 @@ fn check_qos(
     }
     *spf = video_qos.spf(name);
     let startup_safe = video_qos.startup_safe_mode(name);
-    let next_ratio = video_qos.ratio(name);
+    let next_ratio = text_capped_ratio(&mut video_qos, name, capture_size);
     let previous_bitrate = encoder.bitrate();
     let ratio_changed = *ratio != next_ratio;
     // A custom quality the encoder cannot take while it runs (VAAPI) waited for the next time
@@ -5803,12 +5887,14 @@ fn check_qos(
         *send_counter = 0;
     }
     let current_bitrate = encoder.bitrate();
+    let text_grayscale = video_qos.text_grayscale(name);
     drop(video_qos);
     Ok(QosUpdate {
         startup_safe,
         ratio_changed,
         previous_bitrate,
         current_bitrate,
+        text_grayscale,
     })
 }
 
@@ -6352,6 +6438,7 @@ mod custom_quality_tests {
                 &mut second_instant,
                 SERVICE,
                 &sp,
+                (1920, 1080),
             )
             .err()
             .map(|err| err.to_string())

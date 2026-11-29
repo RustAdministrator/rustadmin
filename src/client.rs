@@ -37,7 +37,7 @@ use crate::{
     secure_tcp,
     ui_interface::{get_builtin_option, resolve_avatar_url, use_texture_render},
     ui_session_interface::{InvokeUiSession, Session},
-    video_profile::{VideoProfile, MOVIE_DEFAULT_TARGET_FPS},
+    video_profile::{text_bitrate_kbps, VideoProfile, MOVIE_DEFAULT_TARGET_FPS, TEXT_MAX_FPS},
     wrap_direct_public_key_symmetric_value_with_identity,
 };
 
@@ -150,6 +150,15 @@ const MIN_CUSTOM_FPS: i32 = 5;
 const MAX_CUSTOM_FPS: i32 = 120;
 #[cfg(feature = "quic-transport")]
 const AUTO_QUIC_RACE_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+fn bool_option(value: bool) -> hbb_common::protobuf::EnumOrUnknown<BoolOption> {
+    if value {
+        BoolOption::Yes
+    } else {
+        BoolOption::No
+    }
+    .into()
+}
 
 fn movie_video_frame_obsolete(frame: &VideoFrame, newest_capture_time_ms: u64) -> bool {
     frame.capture_time_ms > 0
@@ -4197,6 +4206,12 @@ impl LoginConfigHandler {
                 .clamp(MIN_CUSTOM_FPS, MAX_CUSTOM_FPS);
             msg.custom_fps = target_fps;
             *self.custom_fps.lock().unwrap() = Some(target_fps as usize);
+        } else if video_profile == VideoProfile::Text {
+            let (grayscale, bitrate_kbps) = self.text_options();
+            msg.custom_fps = TEXT_MAX_FPS as i32;
+            *self.custom_fps.lock().unwrap() = Some(TEXT_MAX_FPS as usize);
+            msg.text_grayscale = bool_option(grayscale);
+            msg.text_bitrate_kbps = bitrate_kbps;
         }
         log::info!(
             "video profile initial option send: id={}, requested={}, target_fps={}",
@@ -4554,6 +4569,7 @@ impl LoginConfigHandler {
 
     pub fn set_video_profile(&mut self, value: String, save_config: bool) -> Message {
         let profile = VideoProfile::from_config(&value);
+        let previous = VideoProfile::from_config(&self.get_option(keys::OPTION_VIDEO_PROFILE));
         let target_fps = self
             .get_option(keys::OPTION_CUSTOM_FPS)
             .parse::<i32>()
@@ -4561,16 +4577,27 @@ impl LoginConfigHandler {
             .and_then(i32::checked_abs)
             .unwrap_or(MOVIE_DEFAULT_TARGET_FPS as i32)
             .clamp(MIN_CUSTOM_FPS, MAX_CUSTOM_FPS);
-        let mut misc = Misc::new();
-        misc.set_option(OptionMessage {
+        let mut option = OptionMessage {
             video_profile: profile.wire_value().into(),
-            custom_fps: if profile == VideoProfile::Movie {
-                target_fps
-            } else {
-                0
-            },
             ..Default::default()
-        });
+        };
+        match profile {
+            VideoProfile::Movie => option.custom_fps = target_fps,
+            VideoProfile::Text => {
+                let (grayscale, bitrate_kbps) = self.text_options();
+                option.custom_fps = TEXT_MAX_FPS as i32;
+                option.text_grayscale = bool_option(grayscale);
+                option.text_bitrate_kbps = bitrate_kbps;
+            }
+            // Leaving the Text profile: the host would otherwise keep its 10 frames a second.
+            // Standard gets the frame rate it gets at login.
+            VideoProfile::Standard if previous == VideoProfile::Text => {
+                option.custom_fps = self.standard_custom_fps();
+            }
+            VideoProfile::Standard => {}
+        }
+        let mut misc = Misc::new();
+        misc.set_option(option);
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         if save_config {
@@ -4585,13 +4612,68 @@ impl LoginConfigHandler {
             "video profile option send: id={}, requested={}, target_fps={}",
             self.id,
             profile.config_value(),
-            if profile == VideoProfile::Movie {
-                target_fps
-            } else {
-                0
+            match profile {
+                VideoProfile::Movie => target_fps,
+                VideoProfile::Text => TEXT_MAX_FPS as i32,
+                VideoProfile::Standard => 0,
             }
         );
         msg_out
+    }
+
+    /// The Text profile's options from the peer config: grayscale, and the bitrate target.
+    fn text_options(&self) -> (bool, u32) {
+        let grayscale = self.get_option(keys::OPTION_TEXT_GRAYSCALE) == "Y";
+        let bitrate_kbps = text_bitrate_kbps(
+            self.get_option(keys::OPTION_TEXT_BITRATE_KBPS)
+                .parse()
+                .unwrap_or(0),
+        );
+        (grayscale, bitrate_kbps)
+    }
+
+    /// The custom frame rate the Standard profile sends at login (wire value, negative for a
+    /// fixed rate).
+    fn standard_custom_fps(&self) -> i32 {
+        let allow_more = !crate::using_public_server() || self.direct == Some(true);
+        Self::image_quality_option_for_config(&self.config, &self.image_quality, false, allow_more)
+            .map(|option| option.custom_fps)
+            .filter(|fps| *fps != 0)
+            .unwrap_or(DEFAULT_CUSTOM_FPS)
+    }
+
+    /// Changes the Text profile's options and sends them; the host applies them while the
+    /// session is in the profile.
+    pub fn set_text_options(
+        &mut self,
+        grayscale: bool,
+        bitrate_kbps: u32,
+        save_config: bool,
+    ) -> Message {
+        let bitrate_kbps = text_bitrate_kbps(bitrate_kbps);
+        if save_config {
+            let mut config = self.load_config();
+            config.options.insert(
+                keys::OPTION_TEXT_GRAYSCALE.to_owned(),
+                if grayscale { "Y" } else { "N" }.to_owned(),
+            );
+            config.options.insert(
+                keys::OPTION_TEXT_BITRATE_KBPS.to_owned(),
+                bitrate_kbps.to_string(),
+            );
+            self.save_config(config);
+        }
+        log::info!(
+            "text profile options send: id={}, grayscale={}, bitrate_kbps={}",
+            self.id,
+            grayscale,
+            bitrate_kbps
+        );
+        Self::message_with_option(OptionMessage {
+            text_grayscale: bool_option(grayscale),
+            text_bitrate_kbps: bitrate_kbps,
+            ..Default::default()
+        })
     }
 
     pub fn get_option(&self, k: &str) -> String {

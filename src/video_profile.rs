@@ -5,17 +5,37 @@ use hbb_common::{
 pub(crate) const MOVIE_DEFAULT_TARGET_FPS: u32 = 60;
 pub(crate) const MOVIE_PLAYOUT_DELAY_MS: u32 = 50;
 
+/// Text profile: the bitrate target when the viewer sends none, and its bounds (kbit/s).
+pub(crate) const TEXT_DEFAULT_BITRATE_KBPS: u32 = 1000;
+pub(crate) const TEXT_MIN_BITRATE_KBPS: u32 = 200;
+pub(crate) const TEXT_MAX_BITRATE_KBPS: u32 = 4000;
+/// Text profile: frames a second at most. A still screen sends none.
+pub(crate) const TEXT_MAX_FPS: u32 = 10;
+
+/// The Text profile's bitrate target for a requested value: 0 is the default.
+pub(crate) fn text_bitrate_kbps(requested: u32) -> u32 {
+    if requested == 0 {
+        TEXT_DEFAULT_BITRATE_KBPS
+    } else {
+        requested.clamp(TEXT_MIN_BITRATE_KBPS, TEXT_MAX_BITRATE_KBPS)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum VideoProfile {
     #[default]
     Standard,
     Movie,
+    /// Reading and writing text at the lowest traffic: software AV1 tuned for screen
+    /// content, a fixed bitrate target, at most `TEXT_MAX_FPS`, optionally grayscale.
+    Text,
 }
 
 impl VideoProfile {
     pub(crate) fn from_config(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
             "movie" => Self::Movie,
+            "text" => Self::Text,
             _ => Self::Standard,
         }
     }
@@ -24,6 +44,7 @@ impl VideoProfile {
         match self {
             Self::Standard => "standard",
             Self::Movie => "movie",
+            Self::Text => "text",
         }
     }
 
@@ -31,6 +52,7 @@ impl VideoProfile {
         match self {
             Self::Standard => WireVideoProfile::VideoProfileStandard,
             Self::Movie => WireVideoProfile::VideoProfileMovie,
+            Self::Text => WireVideoProfile::VideoProfileText,
         }
     }
 
@@ -39,6 +61,7 @@ impl VideoProfile {
             Ok(WireVideoProfile::VideoProfileNotSet) => None,
             Ok(WireVideoProfile::VideoProfileStandard) => Some(Self::Standard),
             Ok(WireVideoProfile::VideoProfileMovie) => Some(Self::Movie),
+            Ok(WireVideoProfile::VideoProfileText) => Some(Self::Text),
             Err(_) => Some(Self::Standard),
         }
     }
@@ -59,7 +82,7 @@ pub(crate) enum EffectiveMovieMode {
 impl EffectiveMovieMode {
     pub(crate) fn for_request(profile: VideoProfile, full_supported: bool) -> Self {
         match (profile, full_supported) {
-            (VideoProfile::Standard, _) => Self::Off,
+            (VideoProfile::Standard | VideoProfile::Text, _) => Self::Off,
             (VideoProfile::Movie, true) => Self::Full,
             (VideoProfile::Movie, false) => Self::UnsupportedPeer,
         }
@@ -71,7 +94,7 @@ impl EffectiveMovieMode {
         full_transport: bool,
     ) -> Self {
         match (profile, host_supported, full_transport) {
-            (VideoProfile::Standard, _, _) => Self::Off,
+            (VideoProfile::Standard | VideoProfile::Text, _, _) => Self::Off,
             (VideoProfile::Movie, false, _) => Self::UnsupportedPeer,
             (VideoProfile::Movie, true, true) => Self::Full,
             (VideoProfile::Movie, true, false) => Self::CompatibilityTransport,
@@ -177,5 +200,31 @@ mod tests {
         assert!(!viewer_full_movie_mode(VideoProfile::Movie, false, true));
         assert!(!viewer_full_movie_mode(VideoProfile::Movie, true, false));
         assert!(viewer_full_movie_mode(VideoProfile::Movie, true, true));
+    }
+
+    #[test]
+    fn text_profile_round_trips_and_is_not_movie() {
+        assert_eq!(VideoProfile::from_config("text"), VideoProfile::Text);
+        assert_eq!(VideoProfile::Text.config_value(), "text");
+        assert_eq!(
+            VideoProfile::from_wire_update(VideoProfile::Text.wire_value().into()),
+            Some(VideoProfile::Text)
+        );
+        assert_eq!(
+            EffectiveMovieMode::for_request(VideoProfile::Text, true),
+            EffectiveMovieMode::Off
+        );
+        assert_eq!(
+            EffectiveMovieMode::for_viewer(VideoProfile::Text, true, true),
+            EffectiveMovieMode::Off
+        );
+    }
+
+    #[test]
+    fn text_bitrate_has_a_default_and_bounds() {
+        assert_eq!(text_bitrate_kbps(0), TEXT_DEFAULT_BITRATE_KBPS);
+        assert_eq!(text_bitrate_kbps(800), 800);
+        assert_eq!(text_bitrate_kbps(50), TEXT_MIN_BITRATE_KBPS);
+        assert_eq!(text_bitrate_kbps(90_000), TEXT_MAX_BITRATE_KBPS);
     }
 }

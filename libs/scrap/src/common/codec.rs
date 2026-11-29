@@ -1,7 +1,10 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::{Deref, DerefMut},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
@@ -44,6 +47,24 @@ lazy_static::lazy_static! {
     static ref USABLE_ENCODING: Arc<Mutex<Option<SupportedEncoding>>> = Arc::new(Mutex::new(None));
     static ref REQUESTED_RESOURCE_MODE: Arc<Mutex<ResourceMode>> =
         Arc::new(Mutex::new(ResourceMode::Normal));
+    /// Connections that asked for the Text video profile.
+    static ref TEXT_PROFILE_PEERS: Arc<Mutex<HashSet<i32>>> = Default::default();
+}
+
+/// Every connection asked for the Text profile and can decode AV1: the encoder is software
+/// AV1 (libaom, tuned for screen content), whatever the codec preferences say.
+static TEXT_PROFILE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether all of these connections asked for the Text profile (and there is one at least).
+fn all_request_text_profile<'a>(
+    mut connections: impl Iterator<Item = &'a i32>,
+    text_peers: &HashSet<i32>,
+) -> bool {
+    let mut any = false;
+    connections.all(|id| {
+        any = true;
+        text_peers.contains(id)
+    }) && any
 }
 
 pub const ENCODE_NEED_SWITCH: &'static str = "ENCODE_NEED_SWITCH";
@@ -343,6 +364,8 @@ pub fn decoders_for_remote_encoding(
     }
     local.insert("requestH264Hq", remote.h264_hq);
     local.insert("requestH265Hq", remote.h265_hq);
+    // The host has the Text video profile.
+    local.insert("textMode", remote.text_mode);
     *local.entry("vp8").or_default() &= remote.vp8;
     // VP9 is the protocol baseline. Hardware flags describe the host only;
     // either implementation can produce the format a local decoder accepts.
@@ -1004,6 +1027,7 @@ impl Encoder {
             }
             EncodingUpdate::Remove(id) => {
                 decodings.remove(&id);
+                TEXT_PROFILE_PEERS.lock().unwrap().remove(&id);
             }
             EncodingUpdate::NewOnlyVP9(id) => {
                 decodings.insert(
@@ -1116,14 +1140,21 @@ impl Encoder {
 
         let auto_codec = auto_codec_for_resource_mode(usable, resource_mode);
 
+        let text_profile = av1_useable
+            && all_request_text_profile(decodings.keys(), &TEXT_PROFILE_PEERS.lock().unwrap());
+        TEXT_PROFILE_ACTIVE.store(text_profile, Ordering::Relaxed);
         let host_default = preference_from_codec_option(&Config::get_option(
             hbb_common::config::keys::OPTION_ENCODER_CODEC_PREFERENCE,
         ));
-        let preference = available_encoding_profile(
-            preferred_codec_for_resource_mode(&decodings, usable, host_default, resource_mode),
-            h264_hq_useable,
-            h265_hq_useable,
-        );
+        let preference = if text_profile {
+            PreferCodec::AV1
+        } else {
+            available_encoding_profile(
+                preferred_codec_for_resource_mode(&decodings, usable, host_default, resource_mode),
+                h264_hq_useable,
+                h265_hq_useable,
+            )
+        };
         *format = codec_for_preference(preference, auto_codec);
         *ENCODE_CODEC_PREFERENCE.lock().unwrap() = preference;
         if decodings.len() > 0 {
@@ -1131,10 +1162,11 @@ impl Encoder {
                 "usable: vp8={vp8_useable}, vp9={vp9_useable}, av1={av1_useable}, av1_hw={av1_hw_useable}, h264={h264_useable}, h265={h265_useable}, h264_hw={h264hw_available}, h265_hw={h265hw_available}, h264_hq={h264_hq_useable}, h265_hq={h265_hq_useable}",
             );
             log::info!(
-                "connection count: {}, used preference: {:?}, encoder: {:?}",
+                "connection count: {}, used preference: {:?}, encoder: {:?}, text profile: {}",
                 decodings.len(),
                 preference,
-                *format
+                *format,
+                text_profile
             )
         }
     }
@@ -1151,7 +1183,24 @@ impl Encoder {
 
     #[inline]
     pub fn av1_hardware_allowed() -> bool {
-        encoder_prefers_hardware(CodecFormat::AV1)
+        !Self::text_profile_active() && encoder_prefers_hardware(CodecFormat::AV1)
+    }
+
+    /// Marks a connection as asking for the Text profile, or not; `update(Check)` then
+    /// negotiates the codec again.
+    pub fn set_text_profile(id: i32, text: bool) {
+        let mut peers = TEXT_PROFILE_PEERS.lock().unwrap();
+        if text {
+            peers.insert(id);
+        } else {
+            peers.remove(&id);
+        }
+    }
+
+    /// Every connection asks for the Text profile and can decode AV1: software AV1.
+    #[inline]
+    pub fn text_profile_active() -> bool {
+        TEXT_PROFILE_ACTIVE.load(Ordering::Relaxed)
     }
 
     #[inline]
@@ -2357,6 +2406,38 @@ fn apply_codec_fallback(
     *current = fallback;
     *preference = PreferCodec::Auto;
     true
+}
+
+#[cfg(test)]
+mod text_profile_tests {
+    use super::*;
+
+    #[test]
+    fn the_viewer_learns_whether_the_host_has_the_text_profile() {
+        let local = HashMap::from([("av1", true), ("av1Hw", false), ("av1Sw", true)]);
+        let caps = decoders_for_remote_encoding(
+            local.clone(),
+            &SupportedEncoding {
+                av1: true,
+                text_mode: true,
+                ..Default::default()
+            },
+        );
+        assert!(caps["textMode"]);
+        let caps = decoders_for_remote_encoding(local, &SupportedEncoding::default());
+        assert!(!caps["textMode"]);
+    }
+
+    #[test]
+    fn the_text_profile_needs_every_connection() {
+        let text: HashSet<i32> = HashSet::from([1, 2]);
+        assert!(all_request_text_profile([1, 2].iter(), &text));
+        assert!(all_request_text_profile([1].iter(), &text));
+        // A viewer in another profile shares the encoder: no Text profile.
+        assert!(!all_request_text_profile([1, 3].iter(), &text));
+        // No connection, no profile.
+        assert!(!all_request_text_profile([].iter(), &text));
+    }
 }
 
 #[cfg(test)]
