@@ -113,6 +113,20 @@ impl EffectiveMovieMode {
         }
     }
 
+    /// The profile the host applies for a viewer, for the quality monitor. The Text profile
+    /// applies only while every viewer asks for it and AV1 can be used.
+    pub(crate) fn effective_profile_label(
+        self,
+        requested: VideoProfile,
+        text_profile_active: bool,
+    ) -> &'static str {
+        match requested {
+            VideoProfile::Text if text_profile_active => "text",
+            VideoProfile::Text => "standard",
+            _ => self.profile_label(),
+        }
+    }
+
     pub(crate) fn fallback_reason(self) -> &'static str {
         match self {
             Self::Off | Self::Full => "none",
@@ -200,6 +214,27 @@ mod tests {
         assert!(!viewer_full_movie_mode(VideoProfile::Movie, false, true));
         assert!(!viewer_full_movie_mode(VideoProfile::Movie, true, false));
         assert!(viewer_full_movie_mode(VideoProfile::Movie, true, true));
+    }
+
+    #[test]
+    fn the_quality_monitor_names_the_text_profile_only_while_it_applies() {
+        let off = EffectiveMovieMode::Off;
+        assert_eq!(
+            off.effective_profile_label(VideoProfile::Text, true),
+            "text"
+        );
+        assert_eq!(
+            off.effective_profile_label(VideoProfile::Text, false),
+            "standard"
+        );
+        assert_eq!(
+            off.effective_profile_label(VideoProfile::Standard, true),
+            "standard"
+        );
+        assert_eq!(
+            EffectiveMovieMode::Full.effective_profile_label(VideoProfile::Movie, true),
+            "movie-full"
+        );
     }
 
     #[test]

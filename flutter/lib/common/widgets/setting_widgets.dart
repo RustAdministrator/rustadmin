@@ -12,10 +12,14 @@ Widget customImageQualityWidget({
   required double initFps,
   required String initFpsMode,
   String initVideoProfile = kVideoProfileStandard,
+  bool initTextGrayscale = false,
+  int initTextBitrateKbps = kTextDefaultBitrateKbps,
   required Function(double)? setQuality,
   required Function(double)? setFps,
   required Function(String)? setFpsMode,
   Function(String)? setVideoProfile,
+  Function(bool grayscale, int bitrateKbps)? setTextOptions,
+  bool showTextProfile = false,
   required bool showFps,
   required bool showMoreQuality,
   bool showQuality = true,
@@ -28,10 +32,14 @@ Widget customImageQualityWidget({
     initFps: initFps,
     initFpsMode: initFpsMode,
     initVideoProfile: initVideoProfile,
+    initTextGrayscale: initTextGrayscale,
+    initTextBitrateKbps: initTextBitrateKbps,
     setQuality: setQuality,
     setFps: setFps,
     setFpsMode: setFpsMode,
     setVideoProfile: setVideoProfile,
+    setTextOptions: setTextOptions,
+    showTextProfile: showTextProfile,
     showFps: showFps,
     showMoreQuality: showMoreQuality,
     showQuality: showQuality,
@@ -48,10 +56,14 @@ class CustomImageQualityWidget extends StatefulWidget {
     required this.initFps,
     required this.initFpsMode,
     this.initVideoProfile = kVideoProfileStandard,
+    this.initTextGrayscale = false,
+    this.initTextBitrateKbps = kTextDefaultBitrateKbps,
     required this.setQuality,
     required this.setFps,
     required this.setFpsMode,
     this.setVideoProfile,
+    this.setTextOptions,
+    this.showTextProfile = false,
     required this.showFps,
     required this.showMoreQuality,
     this.showQuality = true,
@@ -65,10 +77,15 @@ class CustomImageQualityWidget extends StatefulWidget {
   final double initFps;
   final String initFpsMode;
   final String initVideoProfile;
+  final bool initTextGrayscale;
+  final int initTextBitrateKbps;
   final Function(double)? setQuality;
   final Function(double)? setFps;
   final Function(String)? setFpsMode;
   final Function(String)? setVideoProfile;
+  final Function(bool grayscale, int bitrateKbps)? setTextOptions;
+  // The host has the Text profile.
+  final bool showTextProfile;
   final bool showFps;
   final bool showMoreQuality;
   final bool showQuality;
@@ -87,6 +104,8 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
   late final RxDouble _fpsValue;
   late final RxString _fpsModeValue;
   late final RxString _videoProfileValue;
+  late final RxBool _textGrayscaleValue;
+  late final RxInt _textBitrateValue;
   late final RxBool _moreQualityChecked;
   late Debouncer<double> _debouncerQuality;
   late Debouncer<double> _debouncerFps;
@@ -98,6 +117,17 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
     }
     return value;
   }
+
+  String _normalizedVideoProfile(String value) {
+    final profile = normalizeVideoProfile(value);
+    if (profile == kVideoProfileText && !widget.showTextProfile) {
+      return kVideoProfileStandard;
+    }
+    return profile;
+  }
+
+  static int _normalizedTextBitrate(int value) =>
+      kTextBitrateChoicesKbps.contains(value) ? value : kTextDefaultBitrateKbps;
 
   double _normalizedFps(double value) {
     if (value < kMinFps || value > kMaxFps) {
@@ -145,11 +175,9 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
                 ? kCustomFpsModeFixed
                 : kCustomFpsModeAdaptive)
             .obs;
-    _videoProfileValue =
-        (widget.initVideoProfile == kVideoProfileMovie
-                ? kVideoProfileMovie
-                : kVideoProfileStandard)
-            .obs;
+    _videoProfileValue = _normalizedVideoProfile(widget.initVideoProfile).obs;
+    _textGrayscaleValue = widget.initTextGrayscale.obs;
+    _textBitrateValue = _normalizedTextBitrate(widget.initTextBitrateKbps).obs;
     _moreQualityChecked = RxBool(quality > kMaxQuality);
     _debouncerQuality = _qualityDebouncer(quality);
     _debouncerFps = _fpsDebouncer(fps);
@@ -180,10 +208,17 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
           ? kCustomFpsModeFixed
           : kCustomFpsModeAdaptive;
     }
-    if (oldWidget.initVideoProfile != widget.initVideoProfile) {
-      _videoProfileValue.value = widget.initVideoProfile == kVideoProfileMovie
-          ? kVideoProfileMovie
-          : kVideoProfileStandard;
+    if (oldWidget.initVideoProfile != widget.initVideoProfile ||
+        oldWidget.showTextProfile != widget.showTextProfile) {
+      _videoProfileValue.value =
+          _normalizedVideoProfile(widget.initVideoProfile);
+    }
+    if (oldWidget.initTextGrayscale != widget.initTextGrayscale) {
+      _textGrayscaleValue.value = widget.initTextGrayscale;
+    }
+    if (oldWidget.initTextBitrateKbps != widget.initTextBitrateKbps) {
+      _textBitrateValue.value =
+          _normalizedTextBitrate(widget.initTextBitrateKbps);
     }
   }
 
@@ -195,6 +230,8 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
     _fpsValue.close();
     _fpsModeValue.close();
     _videoProfileValue.close();
+    _textGrayscaleValue.close();
+    _textBitrateValue.close();
     _moreQualityChecked.close();
     super.dispose();
   }
@@ -217,7 +254,15 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
     final showQuality = widget.showQuality;
     final showFpsMode = widget.showFpsMode;
     final showVideoProfile = widget.showVideoProfile;
+    final showTextProfile = showVideoProfile && widget.showTextProfile;
+    final setTextOptions = widget.setTextOptions;
+    final textGrayscaleValue = _textGrayscaleValue;
+    final textBitrateValue = _textBitrateValue;
     final translateText = widget.translateText ?? translate;
+    // The Text profile sets quality and frame rate itself: a bitrate target and 10 frames a
+    // second at most.
+    bool textProfileSelected() =>
+        showTextProfile && videoProfileValue.value == kVideoProfileText;
 
     void onMoreChanged(bool? value) {
       if (value == null) return;
@@ -232,7 +277,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
       children: [
         if (showQuality)
           Obx(
-          () => Row(
+          () => textProfileSelected() ? const SizedBox.shrink() : Row(
             children: [
               Expanded(
                 flex: 3,
@@ -285,7 +330,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
         ),
         if (showQuality && showMoreQuality && isMobile)
           Obx(
-            () => Row(
+            () => textProfileSelected() ? const SizedBox.shrink() : Row(
               children: [
                 Expanded(
                   child: Align(
@@ -303,9 +348,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
         if (showVideoProfile)
           Obx(() {
             void selectVideoProfile(String value) {
-              final normalized = value == kVideoProfileMovie
-                  ? kVideoProfileMovie
-                  : kVideoProfileStandard;
+              final normalized = _normalizedVideoProfile(value);
               videoProfileValue.value = normalized;
               setVideoProfile?.call(normalized);
             }
@@ -348,6 +391,18 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
                           ),
                         ),
                       ),
+                      if (showTextProfile)
+                        ButtonSegment(
+                          value: kVideoProfileText,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              translateText('Text mode'),
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
+                        ),
                     ],
                     selected: {videoProfileValue.value},
                     onSelectionChanged: setVideoProfile == null
@@ -359,11 +414,84 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
               ],
             );
           }),
+        if (showTextProfile)
+          Obx(() {
+            if (!textProfileSelected()) return const SizedBox.shrink();
+            void changeTextOptions({bool? grayscale, int? bitrateKbps}) {
+              if (grayscale != null) textGrayscaleValue.value = grayscale;
+              if (bitrateKbps != null) textBitrateValue.value = bitrateKbps;
+              setTextOptions?.call(
+                  textGrayscaleValue.value, textBitrateValue.value);
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  translateText('Text mode bitrate'),
+                  style: const TextStyle(fontSize: 15),
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  height: isMobile ? 48 : 40,
+                  child: SegmentedButton<int>(
+                    key: const Key('custom-image-text-bitrate-segmented'),
+                    expandedInsets: EdgeInsets.zero,
+                    showSelectedIcon: false,
+                    segments: [
+                      for (final kbps in kTextBitrateChoicesKbps)
+                        ButtonSegment(
+                          value: kbps,
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              kbps % 1000 == 0
+                                  ? '${kbps ~/ 1000} ${translateText('Mbit/s')}'
+                                  : '$kbps ${translateText('kbit/s')}',
+                              maxLines: 1,
+                              softWrap: false,
+                            ),
+                          ),
+                        ),
+                    ],
+                    selected: {textBitrateValue.value},
+                    onSelectionChanged: setTextOptions == null
+                        ? null
+                        : (values) =>
+                            changeTextOptions(bitrateKbps: values.first),
+                  ),
+                ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        translateText('Grayscale'),
+                        style: const TextStyle(fontSize: 15),
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('custom-image-text-grayscale-switch'),
+                      value: textGrayscaleValue.value,
+                      onChanged: setTextOptions == null
+                          ? null
+                          : (value) => changeTextOptions(grayscale: value),
+                    ),
+                  ],
+                ),
+                Text(
+                  translateText('text-mode-tip'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 6),
+              ],
+            );
+          }),
         if (showFps)
           Column(
             children: [
               Obx(
-                () => Row(
+                () => textProfileSelected() ? const SizedBox.shrink() : Row(
                   children: [
                     Expanded(
                       flex: 3,
@@ -404,7 +532,8 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
               if (showFpsMode)
                 Obx(() {
                 if (showVideoProfile &&
-                    videoProfileValue.value == kVideoProfileMovie) {
+                        videoProfileValue.value == kVideoProfileMovie ||
+                    textProfileSelected()) {
                   return const SizedBox.shrink();
                 }
                 void selectFpsMode(String value) {

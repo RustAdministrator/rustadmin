@@ -9,6 +9,10 @@ void main() {
     double fps = 30,
     String fpsMode = kCustomFpsModeAdaptive,
     String videoProfile = kVideoProfileStandard,
+    bool textGrayscale = false,
+    int textBitrateKbps = kTextDefaultBitrateKbps,
+    Function(bool, int)? setTextOptions,
+    bool showTextProfile = false,
     Function(double)? setQuality,
     Function(double)? setFps,
     Function(String)? setFpsMode,
@@ -33,6 +37,10 @@ void main() {
               initFps: fps,
               initFpsMode: fpsMode,
               initVideoProfile: videoProfile,
+              initTextGrayscale: textGrayscale,
+              initTextBitrateKbps: textBitrateKbps,
+              setTextOptions: setTextOptions,
+              showTextProfile: showTextProfile,
               setQuality: setQuality,
               setFps: setFps,
               setFpsMode: setFpsMode,
@@ -224,5 +232,105 @@ void main() {
       expect(text.softWrap, isFalse);
     }
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the Text profile replaces quality and FPS with its options', (
+    tester,
+  ) async {
+    final profiles = <String>[];
+    final options = <(bool, int)>[];
+    await tester.pumpWidget(
+      controls(
+        showVideoProfile: true,
+        showTextProfile: true,
+        setVideoProfile: profiles.add,
+        setTextOptions: (grayscale, kbps) => options.add((grayscale, kbps)),
+      ),
+    );
+    expect(find.text('Text mode'), findsOneWidget);
+    expect(find.byKey(const Key('custom-image-text-grayscale-switch')),
+        findsNothing);
+
+    tester
+        .widget<SegmentedButton<String>>(
+          find.byKey(const Key('custom-image-video-profile-segmented')),
+        )
+        .onSelectionChanged
+        ?.call({kVideoProfileText});
+    await tester.pump();
+
+    expect(profiles, [kVideoProfileText]);
+    expect(find.byKey(const Key('custom-image-quality-slider')), findsNothing);
+    expect(find.byKey(const Key('custom-image-fps-slider')), findsNothing);
+    expect(
+      find.byKey(const Key('custom-image-fps-mode-dropdown')),
+      findsNothing,
+    );
+    final grayscale = tester.widget<Switch>(
+      find.byKey(const Key('custom-image-text-grayscale-switch')),
+    );
+    // 8-bit colour by default.
+    expect(grayscale.value, isFalse);
+    expect(
+      tester
+          .widget<SegmentedButton<int>>(
+            find.byKey(const Key('custom-image-text-bitrate-segmented')),
+          )
+          .selected,
+      {kTextDefaultBitrateKbps},
+    );
+
+    grayscale.onChanged?.call(true);
+    await tester.pump();
+    tester
+        .widget<SegmentedButton<int>>(
+          find.byKey(const Key('custom-image-text-bitrate-segmented')),
+        )
+        .onSelectionChanged
+        ?.call({500});
+    await tester.pump();
+    expect(options, [(true, 1000), (true, 500)]);
+
+    tester
+        .widget<SegmentedButton<String>>(
+          find.byKey(const Key('custom-image-video-profile-segmented')),
+        )
+        .onSelectionChanged
+        ?.call({kVideoProfileStandard});
+    await tester.pump();
+    expect(find.byKey(const Key('custom-image-quality-slider')), findsOneWidget);
+    expect(find.byKey(const Key('custom-image-fps-slider')), findsOneWidget);
+    expect(find.byKey(const Key('custom-image-text-grayscale-switch')),
+        findsNothing);
+  });
+
+  testWidgets('a host without the Text profile shows Standard instead', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      controls(
+        videoProfile: kVideoProfileText,
+        showVideoProfile: true,
+        setVideoProfile: (_) {},
+      ),
+    );
+
+    expect(find.text('Text mode'), findsNothing);
+    expect(
+      tester
+          .widget<SegmentedButton<String>>(
+            find.byKey(const Key('custom-image-video-profile-segmented')),
+          )
+          .selected,
+      {kVideoProfileStandard},
+    );
+    expect(find.byKey(const Key('custom-image-quality-slider')), findsOneWidget);
+  });
+
+  test('stored video profiles are normalised', () {
+    expect(normalizeVideoProfile(kVideoProfileText), kVideoProfileText);
+    expect(normalizeVideoProfile(kVideoProfileMovie), kVideoProfileMovie);
+    expect(normalizeVideoProfile('cinema'), kVideoProfileStandard);
+    expect(normalizeVideoProfile(null), kVideoProfileStandard);
   });
 }

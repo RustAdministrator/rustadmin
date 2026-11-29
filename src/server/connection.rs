@@ -3182,7 +3182,10 @@ impl Connection {
                                         .to_owned(),
                                     effective_video_profile: conn
                                         .effective_movie_mode
-                                        .profile_label()
+                                        .effective_profile_label(
+                                            conn.requested_video_profile,
+                                            scrap::codec::Encoder::text_profile_active(),
+                                        )
                                         .to_owned(),
                                     target_fps,
                                     pacing_fps,

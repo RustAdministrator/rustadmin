@@ -1943,9 +1943,16 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
   final settings = SessionPeerSettingsRepository.forSession(sessionId);
   final videoProfile =
       await settings.read(SessionPeerSettingsRegistry.videoProfile);
-  var activeVideoProfile = videoProfile == kVideoProfileMovie
-      ? kVideoProfileMovie
-      : kVideoProfileStandard;
+  final hostHasTextProfile = await sessionHostHasTextProfile(sessionId);
+  var activeVideoProfile = normalizeVideoProfile(videoProfile);
+  if (activeVideoProfile == kVideoProfileText && !hostHasTextProfile) {
+    activeVideoProfile = kVideoProfileStandard;
+  }
+  final textGrayscale =
+      await settings.read(SessionPeerSettingsRegistry.textGrayscale) == 'Y';
+  final textBitrateKbps = int.tryParse(
+          await settings.read(SessionPeerSettingsRegistry.textBitrateKbps)) ??
+      kTextDefaultBitrateKbps;
 
   bool? direct;
   try {
@@ -1982,12 +1989,11 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
           fpsMode == kCustomFpsModeFixed ? fpsMode : kCustomFpsModeAdaptive;
     }
     if (videoProfile != null) {
-      activeVideoProfile = videoProfile == kVideoProfileMovie
-          ? kVideoProfileMovie
-          : kVideoProfileStandard;
+      activeVideoProfile = normalizeVideoProfile(videoProfile);
       await bind.sessionSetVideoProfile(
           sessionId: sessionId, value: activeVideoProfile);
-      if (!hideFps) {
+      // The Text profile sends its own frame rate.
+      if (!hideFps && activeVideoProfile != kVideoProfileText) {
         fpsSet = true;
         await bind.sessionSetCustomFps(
             sessionId: sessionId,
@@ -2005,7 +2011,7 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
       await bind.sessionSetCustomImageQuality(
           sessionId: sessionId, value: initQuality.toInt());
     }
-    if (!hideFps && !fpsSet) {
+    if (!hideFps && !fpsSet && activeVideoProfile != kVideoProfileText) {
       fpsSet = true;
       await bind.sessionSetCustomFps(
           sessionId: sessionId, fps: fpsForMode(initFps, initFpsMode));
@@ -2047,10 +2053,17 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
       initFps: initFps,
       initFpsMode: initFpsMode,
       initVideoProfile: activeVideoProfile,
+      initTextGrayscale: textGrayscale,
+      initTextBitrateKbps: textBitrateKbps,
       setQuality: (v) => setCustomValues(quality: v),
       setFps: (v) => setCustomValues(fps: v),
       setFpsMode: (v) => setCustomValues(fpsMode: v, fps: initFps),
       setVideoProfile: (v) => setCustomValues(videoProfile: v),
+      setTextOptions: (grayscale, bitrateKbps) => bind.sessionSetTextOptions(
+          sessionId: sessionId,
+          grayscale: grayscale,
+          bitrateKbps: bitrateKbps),
+      showTextProfile: hostHasTextProfile,
       showFps: !hideFps,
       showMoreQuality: !hideMoreQuality,
       showVideoProfile: true);

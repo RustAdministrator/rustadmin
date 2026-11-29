@@ -849,6 +849,18 @@ void logUiEvent(String message, {String level = 'info'}) {
   } catch (_) {}
 }
 
+/// Whether the host of a session has the Text video profile; an older host does not.
+Future<bool> sessionHostHasTextProfile(SessionID sessionId) async {
+  try {
+    final capabilities =
+        jsonDecode(await bind.sessionAlternativeCodecs(sessionId: sessionId));
+    return capabilities is Map && capabilities['textMode'] == true;
+  } catch (error) {
+    debugPrint('Failed to read the codec capabilities: $error');
+    return false;
+  }
+}
+
 class PreAuthRemoteDesktopManager {
   PreAuthRemoteDesktopManager._();
 

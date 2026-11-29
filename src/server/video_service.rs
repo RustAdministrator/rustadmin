@@ -294,6 +294,44 @@ impl HqReferenceRefreshPolicy {
     }
 }
 
+/// How long the screen stays still before the Text profile sends it once more at a higher
+/// quality.
+const TEXT_REFINE_IDLE: Duration = Duration::from_millis(500);
+/// The quality ratio of that frame (libaom quantizers 10-30 against about 21-42 at the
+/// default target).
+const TEXT_REFINE_RATIO: f32 = 1.5;
+
+/// The Text profile codes text at a low bitrate while it changes. Once the screen has been
+/// still for a moment, the last frame is encoded once more at a higher quality: the text that
+/// stays becomes sharp, and the encoder keeps that quality for the parts that do not change.
+#[derive(Debug, Default)]
+struct TextIdleRefinement {
+    last_frame_at: Option<Instant>,
+    refined: bool,
+}
+
+impl TextIdleRefinement {
+    fn frame_captured(&mut self, now: Instant) {
+        self.last_frame_at = Some(now);
+        self.refined = false;
+    }
+
+    /// Whether to refine now: once per still period, in the Text profile only.
+    fn due(&mut self, text_profile: bool, now: Instant) -> bool {
+        if !text_profile || self.refined {
+            return false;
+        }
+        let Some(last_frame_at) = self.last_frame_at else {
+            return false;
+        };
+        if now.saturating_duration_since(last_frame_at) < TEXT_REFINE_IDLE {
+            return false;
+        }
+        self.refined = true;
+        true
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PendingReferenceRefresh {
     reason: ReferenceRefreshReason,
@@ -309,6 +347,8 @@ struct QosUpdate {
     current_bitrate: u32,
     /// Text profile with grayscale on: drop the colour before encoding.
     text_grayscale: bool,
+    /// The Text profile applies: libaom at the bitrate target.
+    text_profile: bool,
 }
 
 fn capture_frame_label(frame: &scrap::Frame<'_>) -> &'static str {
@@ -2756,6 +2796,38 @@ mod tests {
     }
 
     #[test]
+    fn a_still_text_screen_is_refined_once() {
+        use super::{TextIdleRefinement, TEXT_REFINE_IDLE};
+        let start = Instant::now();
+        let mut refinement = TextIdleRefinement::default();
+        // Nothing captured yet.
+        assert!(!refinement.due(true, start + TEXT_REFINE_IDLE));
+        refinement.frame_captured(start);
+        assert!(!refinement.due(true, start + TEXT_REFINE_IDLE / 2));
+        // Outside the profile, never.
+        assert!(!refinement.due(false, start + TEXT_REFINE_IDLE));
+        assert!(refinement.due(true, start + TEXT_REFINE_IDLE));
+        assert!(!refinement.due(true, start + TEXT_REFINE_IDLE * 4));
+        // The screen changes and stops again: one more.
+        let changed = start + TEXT_REFINE_IDLE * 5;
+        refinement.frame_captured(changed);
+        assert!(!refinement.due(true, changed + TEXT_REFINE_IDLE / 2));
+        assert!(refinement.due(true, changed + TEXT_REFINE_IDLE));
+    }
+
+    #[test]
+    fn the_text_profile_follows_the_network_but_not_the_quality_setting() {
+        use super::text_profile_ratio_under_qos;
+        let text = 1.0 / 3.0;
+        // A healthy network: the target, whatever the hidden quality setting is.
+        assert_eq!(text_profile_ratio_under_qos(text, 0.1, 0.1), text);
+        assert_eq!(text_profile_ratio_under_qos(text, 2.0, 1.0), text);
+        // The QoS has halved the ratio: half the target.
+        assert!((text_profile_ratio_under_qos(text, 0.25, 0.5) - text / 2.0).abs() < 1e-6);
+        assert_eq!(text_profile_ratio_under_qos(text, 0.5, 0.0), text);
+    }
+
+    #[test]
     fn hq_reference_refreshes_when_startup_safe_mode_ends() {
         let now = Instant::now();
         let mut policy = HqReferenceRefreshPolicy::new(true, 1_000);
@@ -3870,6 +3942,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut mid_data = Vec::new();
     let mut repeat_encode_counter = 0;
     let repeat_encode_max = 10;
+    let mut text_refinement = TextIdleRefinement::default();
     let mut encode_fail_counter = 0;
     let mut hw_no_valid_frame_since: Option<Instant> = None;
     let mut first_frame = true;
@@ -4624,6 +4697,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
+                    text_refinement.frame_captured(now);
                     #[cfg(windows)]
                     {
                         mag_no_frame_count = 0;
@@ -4851,6 +4925,41 @@ fn run(vs: VideoService) -> ResultType<()> {
                         frame_controller.set_send(now, send_conn_ids);
                         send_counter += 1;
                     }
+                }
+                // `yuv` holds the last frame, grayscale already applied.
+                if !yuv.is_empty() && text_refinement.due(qos_update.text_profile, now) {
+                    log::debug!(
+                        "text profile: refining the still screen, service={}, ratio {:.3} -> {:.3}",
+                        sp.name(),
+                        quality,
+                        TEXT_REFINE_RATIO
+                    );
+                    allow_err!(encoder.set_quality(TEXT_REFINE_RATIO));
+                    let encode_pipeline_started = Instant::now();
+                    let refined = handle_one_frame(
+                        display_idx,
+                        &sp,
+                        EncodeInput::YUV(&yuv),
+                        ms,
+                        &mut encoder,
+                        recorder.clone(),
+                        &mut encode_fail_counter,
+                        &mut hw_no_valid_frame_since,
+                        &mut first_frame,
+                        stream_id,
+                        &mut next_frame_id,
+                        &mut reference_refresh_pending,
+                        capture_width,
+                        capture_height,
+                    );
+                    // Back to the target for the frames that follow.
+                    allow_err!(encoder.set_quality(quality));
+                    let send_conn_ids = refined?;
+                    host_diag.repeat_encode_calls += 1;
+                    host_diag.record_encode_pipeline(encode_pipeline_started.elapsed());
+                    host_diag.record_send_result(send_conn_ids.len());
+                    frame_controller.set_send(now, send_conn_ids);
+                    send_counter += 1;
                 }
             }
             Err(err) => {
@@ -5812,12 +5921,29 @@ fn text_profile_ratio(bitrate_kbps: u32, (width, height): (usize, usize)) -> f32
     bitrate_kbps as f32 / base as f32
 }
 
-/// The quality ratio of a display. In the Text profile it does not go above the bitrate
-/// target; the QoS may still go below it when the network needs less.
+/// The Text profile's ratio under the QoS: the bitrate target, lowered by as much as the QoS
+/// has lowered the display's ratio below the viewers' quality (a slow network, the start of a
+/// session). It never goes above the target, and the quality setting, which the profile
+/// hides, does not move it.
+fn text_profile_ratio_under_qos(text_ratio: f32, qos_ratio: f32, quality_ratio: f32) -> f32 {
+    let network = if quality_ratio > 0.0 {
+        (qos_ratio / quality_ratio).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    text_ratio * network
+}
+
+/// The quality ratio of a display for its encoder: the QoS ratio, or in the Text profile the
+/// bitrate target under the QoS.
 fn text_capped_ratio(video_qos: &mut VideoQoS, name: &str, capture_size: (usize, usize)) -> f32 {
     let ratio = video_qos.ratio(name);
     match video_qos.text_bitrate_kbps(name) {
-        Some(kbps) => ratio.min(text_profile_ratio(kbps, capture_size)),
+        Some(kbps) => text_profile_ratio_under_qos(
+            text_profile_ratio(kbps, capture_size),
+            ratio,
+            video_qos.latest_quality(name).ratio(),
+        ),
         None => ratio,
     }
 }
@@ -5888,6 +6014,8 @@ fn check_qos(
     }
     let current_bitrate = encoder.bitrate();
     let text_grayscale = video_qos.text_grayscale(name);
+    let text_profile =
+        video_qos.text_bitrate_kbps(name).is_some() && Encoder::text_profile_active();
     drop(video_qos);
     Ok(QosUpdate {
         startup_safe,
@@ -5895,6 +6023,7 @@ fn check_qos(
         previous_bitrate,
         current_bitrate,
         text_grayscale,
+        text_profile,
     })
 }
 
