@@ -229,13 +229,40 @@ impl Frame<'_> {
         yuv: &'a mut Vec<u8>,
         mid_data: &mut Vec<u8>,
     ) -> ResultType<EncodeInput<'a>> {
+        self.to_with(yuvfmt, yuv, mid_data, false)
+    }
+
+    /// `to`, and with `grayscale` the colour is dropped from a frame in RAM: the chroma is
+    /// flat, which the encoder codes at almost no cost. A texture keeps its colour.
+    pub fn to_with<'a>(
+        &'a self,
+        yuvfmt: EncodeYuvFormat,
+        yuv: &'a mut Vec<u8>,
+        mid_data: &mut Vec<u8>,
+        grayscale: bool,
+    ) -> ResultType<EncodeInput<'a>> {
         match self {
             Frame::PixelBuffer(pixelbuffer) => {
-                convert_to_yuv(&pixelbuffer, yuvfmt, yuv, mid_data)?;
+                convert_to_yuv(&pixelbuffer, yuvfmt.clone(), yuv, mid_data)?;
+                if grayscale {
+                    flatten_chroma(yuv, &yuvfmt);
+                }
                 Ok(EncodeInput::YUV(yuv))
             }
             Frame::Texture(texture) => Ok(EncodeInput::Texture(*texture)),
         }
+    }
+}
+
+/// Sets the chroma of a YUV frame to its neutral value, leaving the luma: a grayscale
+/// picture. The chroma follows the luma plane in every YUV format here (U then V for I420
+/// and I444, interleaved UV for NV12).
+pub fn flatten_chroma(yuv: &mut [u8], yuvfmt: &EncodeYuvFormat) {
+    if !matches!(yuvfmt.pixfmt, Pixfmt::I420 | Pixfmt::NV12 | Pixfmt::I444) {
+        return;
+    }
+    if let Some(chroma) = yuv.get_mut(yuvfmt.u..) {
+        chroma.fill(128);
     }
 }
 
@@ -317,6 +344,39 @@ pub fn is_cursor_embedded() -> bool {
 #[inline]
 pub fn is_cursor_embedded() -> bool {
     CAPTURE_CURSOR_EMBEDDED
+}
+
+#[cfg(test)]
+mod flatten_chroma_tests {
+    use super::*;
+
+    fn format(pixfmt: Pixfmt) -> EncodeYuvFormat {
+        EncodeYuvFormat {
+            pixfmt,
+            w: 4,
+            h: 4,
+            stride: vec![4, 2, 2],
+            u: 16,
+            v: 20,
+        }
+    }
+
+    #[test]
+    fn grayscale_keeps_the_luma_and_flattens_the_chroma() {
+        for pixfmt in [Pixfmt::I420, Pixfmt::NV12] {
+            let mut yuv: Vec<u8> = (0..24).collect();
+            flatten_chroma(&mut yuv, &format(pixfmt));
+            assert_eq!(&yuv[..16], &(0..16).collect::<Vec<u8>>()[..], "{pixfmt:?}");
+            assert!(yuv[16..].iter().all(|value| *value == 128), "{pixfmt:?}");
+        }
+    }
+
+    #[test]
+    fn rgb_frames_are_left_alone() {
+        let mut rgb: Vec<u8> = (0..24).collect();
+        flatten_chroma(&mut rgb, &format(Pixfmt::BGRA));
+        assert_eq!(rgb, (0..24).collect::<Vec<u8>>());
+    }
 }
 
 #[cfg(test)]

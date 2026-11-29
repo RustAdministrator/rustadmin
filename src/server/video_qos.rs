@@ -1,5 +1,7 @@
 use super::*;
-use crate::video_profile::{VideoProfile, MOVIE_DEFAULT_TARGET_FPS};
+use crate::video_profile::{
+    text_bitrate_kbps, VideoProfile, MOVIE_DEFAULT_TARGET_FPS, TEXT_MAX_FPS,
+};
 use hbb_common::resource_policy::ResourceMode;
 use scrap::codec::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
 use std::{
@@ -758,6 +760,10 @@ struct UserData {
     datagram_admission_by_service: HashMap<String, DatagramAdmissionState>,
     transport_loss_upshift_frozen_until: HashMap<String, Instant>,
     resource_mode: ResourceMode,
+    /// Text profile: this viewer wants the picture without colour.
+    text_grayscale: bool,
+    /// Text profile: the bitrate target this viewer asked for, 0 for the default.
+    text_bitrate_kbps: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -2122,12 +2128,60 @@ impl VideoQoS {
             .map_or(target, |cap| target.min(cap))
     }
 
+    /// Text profile options of a viewer; `None` keeps the current value.
+    pub(crate) fn user_text_options(
+        &mut self,
+        id: i32,
+        grayscale: Option<bool>,
+        bitrate_kbps: Option<u32>,
+    ) {
+        let Some(user) = self.users.get_mut(&id) else {
+            log::warn!("text profile options ignored: unknown_user_id={id}");
+            return;
+        };
+        if let Some(grayscale) = grayscale {
+            user.text_grayscale = grayscale;
+        }
+        if let Some(bitrate_kbps) = bitrate_kbps {
+            user.text_bitrate_kbps = bitrate_kbps;
+        }
+    }
+
+    /// Every viewer of this display asks for the Text profile: they share its encoder.
+    pub(crate) fn full_text_mode(&self, video_service_name: &str) -> bool {
+        let mut subscribers = self.subscribed_users(video_service_name).peekable();
+        subscribers.peek().is_some()
+            && subscribers.all(|user| user.video_profile == VideoProfile::Text)
+    }
+
+    /// The Text profile's bitrate target of this display (kbit/s): the lowest any of its
+    /// viewers asks for. `None` outside the profile.
+    pub(crate) fn text_bitrate_kbps(&self, video_service_name: &str) -> Option<u32> {
+        if !self.full_text_mode(video_service_name) {
+            return None;
+        }
+        self.subscribed_users(video_service_name)
+            .map(|user| text_bitrate_kbps(user.text_bitrate_kbps))
+            .min()
+    }
+
+    /// The Text profile on this display, and all its viewers want grayscale: one of them
+    /// wanting colour keeps the colour for the shared stream.
+    pub(crate) fn text_grayscale(&self, video_service_name: &str) -> bool {
+        self.full_text_mode(video_service_name)
+            && self
+                .subscribed_users(video_service_name)
+                .all(|user| user.text_grayscale)
+    }
+
     pub(crate) fn custom_encoder_fps(&self, video_service_name: &str) -> Option<u32> {
+        let text = self.full_text_mode(video_service_name);
         let fps = self
             .subscribed_users(video_service_name)
             .filter_map(|user| user.custom_fps)
             .max()
-            .map(|fps| fps.clamp(MIN_FPS, MAX_FPS));
+            .map(|fps| fps.clamp(MIN_FPS, MAX_FPS))
+            .map(|fps| if text { fps.min(TEXT_MAX_FPS) } else { fps });
         fps.map(|fps| {
             self.effective_resource_mode()
                 .active_fps_cap()
@@ -2520,6 +2574,9 @@ impl VideoQoS {
                 fps = auto_adjust_fps;
             }
         }
+        if user.video_profile == VideoProfile::Text {
+            fps = fps.min(TEXT_MAX_FPS);
+        }
         fps.clamp(MIN_FPS, MAX_FPS)
     }
 
@@ -2713,6 +2770,52 @@ mod tests {
         }
         qos.store_movie_runtime_status(MONITOR_SERVICE, 60, 60, 5_000);
         qos
+    }
+
+    #[test]
+    fn the_text_profile_needs_every_viewer_and_takes_the_lowest_bitrate() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
+        assert!(!qos.full_text_mode(MONITOR_SERVICE));
+        assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), None);
+
+        qos.user_video_profile(1, VideoProfile::Text);
+        // The other viewer shares the encoder in another profile.
+        assert!(!qos.full_text_mode(MONITOR_SERVICE));
+
+        qos.user_video_profile(2, VideoProfile::Text);
+        assert!(qos.full_text_mode(MONITOR_SERVICE));
+        assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), Some(1_000));
+
+        qos.user_text_options(1, None, Some(600));
+        qos.user_text_options(2, None, Some(2_000));
+        assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), Some(600));
+    }
+
+    #[test]
+    fn grayscale_needs_every_viewer_of_the_text_profile() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
+        qos.user_text_options(1, Some(true), None);
+        qos.user_text_options(2, Some(true), None);
+        // Grayscale belongs to the Text profile.
+        assert!(!qos.text_grayscale(MONITOR_SERVICE));
+
+        qos.user_video_profile(1, VideoProfile::Text);
+        qos.user_video_profile(2, VideoProfile::Text);
+        assert!(qos.text_grayscale(MONITOR_SERVICE));
+
+        // One viewer wanting colour keeps the colour for the shared stream.
+        qos.user_text_options(2, Some(false), None);
+        assert!(!qos.text_grayscale(MONITOR_SERVICE));
+    }
+
+    #[test]
+    fn the_text_profile_caps_the_frame_rate() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1]);
+        qos.user_custom_fps(1, 30);
+        assert_eq!(qos.custom_encoder_fps(MONITOR_SERVICE), Some(30));
+        qos.user_video_profile(1, VideoProfile::Text);
+        assert_eq!(qos.custom_encoder_fps(MONITOR_SERVICE), Some(TEXT_MAX_FPS));
+        assert_eq!(qos.highest_fps(MONITOR_SERVICE), TEXT_MAX_FPS);
     }
 
     #[test]

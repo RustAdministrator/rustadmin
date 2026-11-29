@@ -117,7 +117,23 @@ const String kOptionCustomFpsMode = "custom-fps-mode";
 const String kOptionVideoProfile = "video-profile";
 const String kVideoProfileStandard = "standard";
 const String kVideoProfileMovie = "movie";
+// Reading and writing text at the lowest traffic: the host encodes with software AV1 at a
+// bitrate target, at most 10 frames a second, optionally in grayscale.
+const String kVideoProfileText = "text";
 const double kMovieDefaultTargetFps = 60;
+const String kOptionTextGrayscale = "text-grayscale";
+const String kOptionTextBitrateKbps = "text-bitrate-kbps";
+const String kOptionTextDisableAudio = "text-disable-audio";
+const int kTextDefaultBitrateKbps = 1000;
+const List<int> kTextBitrateChoicesKbps = [500, 1000, 2000, 3000];
+
+/// A stored or requested video profile as one of the known values; anything else is
+/// Standard.
+String normalizeVideoProfile(String? value) => switch (value) {
+      kVideoProfileMovie => kVideoProfileMovie,
+      kVideoProfileText => kVideoProfileText,
+      _ => kVideoProfileStandard,
+    };
 const String kOptionCaptureBackend = "capture-backend";
 const String kOptionOpenNewConnInTabs = "enable-open-new-connections-in-tabs";
 const String kOptionFocusConnectionWindow = "enable-focus-connection-window";

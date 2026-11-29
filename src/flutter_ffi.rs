@@ -773,6 +773,19 @@ pub fn session_set_video_profile(session_id: SessionID, value: String) {
     }
 }
 
+/// The Text profile's options of a session: grayscale, the bitrate target in kbit/s
+/// (200-4000), and whether the profile runs without sound.
+pub fn session_set_text_options(
+    session_id: SessionID,
+    grayscale: bool,
+    bitrate_kbps: i32,
+    disable_audio: bool,
+) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.set_text_options(grayscale, bitrate_kbps.max(0) as u32, disable_audio);
+    }
+}
+
 pub fn session_set_capture_backend(session_id: SessionID, value: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.set_capture_backend(value);
