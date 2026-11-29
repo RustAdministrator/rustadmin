@@ -646,7 +646,8 @@ impl<T: InvokeUiSession> Remote<T> {
             })
             .into();
             if audio_changed {
-                let user_disabled = self.handler.lc.read().unwrap().disable_audio.v;
+                // The user's own setting, or a Text profile that runs without sound.
+                let user_disabled = self.handler.lc.read().unwrap().audio_disabled();
                 option.disable_audio =
                     suspended_audio_option(audio_suspended, user_disabled).into();
                 log::info!(
@@ -4048,7 +4049,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.handler.lc.read().unwrap().disable_audio.v
+                    if !self.handler.lc.read().unwrap().audio_disabled()
                         && !self.handler.audio_suspended()
                     {
                         self.audio_sender

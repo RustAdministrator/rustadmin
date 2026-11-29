@@ -14,11 +14,12 @@ Widget customImageQualityWidget({
   String initVideoProfile = kVideoProfileStandard,
   bool initTextGrayscale = false,
   int initTextBitrateKbps = kTextDefaultBitrateKbps,
+  bool initTextDisableAudio = false,
   required Function(double)? setQuality,
   required Function(double)? setFps,
   required Function(String)? setFpsMode,
   Function(String)? setVideoProfile,
-  Function(bool grayscale, int bitrateKbps)? setTextOptions,
+  Function(bool grayscale, int bitrateKbps, bool disableAudio)? setTextOptions,
   bool showTextProfile = false,
   required bool showFps,
   required bool showMoreQuality,
@@ -34,6 +35,7 @@ Widget customImageQualityWidget({
     initVideoProfile: initVideoProfile,
     initTextGrayscale: initTextGrayscale,
     initTextBitrateKbps: initTextBitrateKbps,
+    initTextDisableAudio: initTextDisableAudio,
     setQuality: setQuality,
     setFps: setFps,
     setFpsMode: setFpsMode,
@@ -58,6 +60,7 @@ class CustomImageQualityWidget extends StatefulWidget {
     this.initVideoProfile = kVideoProfileStandard,
     this.initTextGrayscale = false,
     this.initTextBitrateKbps = kTextDefaultBitrateKbps,
+    this.initTextDisableAudio = false,
     required this.setQuality,
     required this.setFps,
     required this.setFpsMode,
@@ -79,11 +82,14 @@ class CustomImageQualityWidget extends StatefulWidget {
   final String initVideoProfile;
   final bool initTextGrayscale;
   final int initTextBitrateKbps;
+  // The Text profile runs without sound.
+  final bool initTextDisableAudio;
   final Function(double)? setQuality;
   final Function(double)? setFps;
   final Function(String)? setFpsMode;
   final Function(String)? setVideoProfile;
-  final Function(bool grayscale, int bitrateKbps)? setTextOptions;
+  final Function(bool grayscale, int bitrateKbps, bool disableAudio)?
+      setTextOptions;
   // The host has the Text profile.
   final bool showTextProfile;
   final bool showFps;
@@ -106,6 +112,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
   late final RxString _videoProfileValue;
   late final RxBool _textGrayscaleValue;
   late final RxInt _textBitrateValue;
+  late final RxBool _textDisableAudioValue;
   late final RxBool _moreQualityChecked;
   late Debouncer<double> _debouncerQuality;
   late Debouncer<double> _debouncerFps;
@@ -178,6 +185,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
     _videoProfileValue = _normalizedVideoProfile(widget.initVideoProfile).obs;
     _textGrayscaleValue = widget.initTextGrayscale.obs;
     _textBitrateValue = _normalizedTextBitrate(widget.initTextBitrateKbps).obs;
+    _textDisableAudioValue = widget.initTextDisableAudio.obs;
     _moreQualityChecked = RxBool(quality > kMaxQuality);
     _debouncerQuality = _qualityDebouncer(quality);
     _debouncerFps = _fpsDebouncer(fps);
@@ -220,6 +228,9 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
       _textBitrateValue.value =
           _normalizedTextBitrate(widget.initTextBitrateKbps);
     }
+    if (oldWidget.initTextDisableAudio != widget.initTextDisableAudio) {
+      _textDisableAudioValue.value = widget.initTextDisableAudio;
+    }
   }
 
   @override
@@ -232,6 +243,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
     _videoProfileValue.close();
     _textGrayscaleValue.close();
     _textBitrateValue.close();
+    _textDisableAudioValue.close();
     _moreQualityChecked.close();
     super.dispose();
   }
@@ -258,6 +270,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
     final setTextOptions = widget.setTextOptions;
     final textGrayscaleValue = _textGrayscaleValue;
     final textBitrateValue = _textBitrateValue;
+    final textDisableAudioValue = _textDisableAudioValue;
     final translateText = widget.translateText ?? translate;
     // The Text profile sets quality and frame rate itself: a bitrate target and 10 frames a
     // second at most.
@@ -417,11 +430,15 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
         if (showTextProfile)
           Obx(() {
             if (!textProfileSelected()) return const SizedBox.shrink();
-            void changeTextOptions({bool? grayscale, int? bitrateKbps}) {
+            void changeTextOptions(
+                {bool? grayscale, int? bitrateKbps, bool? disableAudio}) {
               if (grayscale != null) textGrayscaleValue.value = grayscale;
               if (bitrateKbps != null) textBitrateValue.value = bitrateKbps;
-              setTextOptions?.call(
-                  textGrayscaleValue.value, textBitrateValue.value);
+              if (disableAudio != null) {
+                textDisableAudioValue.value = disableAudio;
+              }
+              setTextOptions?.call(textGrayscaleValue.value,
+                  textBitrateValue.value, textDisableAudioValue.value);
             }
 
             return Column(
@@ -476,6 +493,26 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
                       onChanged: setTextOptions == null
                           ? null
                           : (value) => changeTextOptions(grayscale: value),
+                    ),
+                  ],
+                ),
+                // Sound in the profile. Off: the host sends none while the session is in
+                // it; leaving the profile returns the session's own sound setting.
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        translateText('Text mode sound'),
+                        style: const TextStyle(fontSize: 15),
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('custom-image-text-sound-switch'),
+                      value: !textDisableAudioValue.value,
+                      onChanged: setTextOptions == null
+                          ? null
+                          : (value) =>
+                              changeTextOptions(disableAudio: !value),
                     ),
                   ],
                 ),

@@ -124,6 +124,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Text mode", "Text"),
         ("Text mode bitrate", "Bitrate target"),
         ("Grayscale", "Grayscale"),
+        ("Text mode sound", "Sound"),
         ("Mbit/s", "Mbit/s"),
         ("kbit/s", "kbit/s"),
         ("text-mode-tip", "For reading and typing at the lowest traffic: software AV1 tuned for text, at most 10 frames a second, nothing sent while the screen is still. The remote computer needs to encode AV1 in software; video and scrolling are slower."),

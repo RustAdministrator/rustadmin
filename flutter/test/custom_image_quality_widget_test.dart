@@ -11,7 +11,8 @@ void main() {
     String videoProfile = kVideoProfileStandard,
     bool textGrayscale = false,
     int textBitrateKbps = kTextDefaultBitrateKbps,
-    Function(bool, int)? setTextOptions,
+    bool textDisableAudio = false,
+    Function(bool, int, bool)? setTextOptions,
     bool showTextProfile = false,
     Function(double)? setQuality,
     Function(double)? setFps,
@@ -39,6 +40,7 @@ void main() {
               initVideoProfile: videoProfile,
               initTextGrayscale: textGrayscale,
               initTextBitrateKbps: textBitrateKbps,
+              initTextDisableAudio: textDisableAudio,
               setTextOptions: setTextOptions,
               showTextProfile: showTextProfile,
               setQuality: setQuality,
@@ -238,13 +240,14 @@ void main() {
     tester,
   ) async {
     final profiles = <String>[];
-    final options = <(bool, int)>[];
+    final options = <(bool, int, bool)>[];
     await tester.pumpWidget(
       controls(
         showVideoProfile: true,
         showTextProfile: true,
         setVideoProfile: profiles.add,
-        setTextOptions: (grayscale, kbps) => options.add((grayscale, kbps)),
+        setTextOptions: (grayscale, kbps, noSound) =>
+            options.add((grayscale, kbps, noSound)),
       ),
     );
     expect(find.text('Text mode'), findsOneWidget);
@@ -289,7 +292,24 @@ void main() {
         .onSelectionChanged
         ?.call({500});
     await tester.pump();
-    expect(options, [(true, 1000), (true, 500)]);
+    expect(options, [(true, 1000, false), (true, 500, false)]);
+
+    // Sound is on by default; switching it off is reported with the other options.
+    final sound = tester.widget<Switch>(
+      find.byKey(const Key('custom-image-text-sound-switch')),
+    );
+    expect(sound.value, isTrue);
+    sound.onChanged?.call(false);
+    await tester.pump();
+    expect(options.last, (true, 500, true));
+    expect(
+      tester
+          .widget<Switch>(
+            find.byKey(const Key('custom-image-text-sound-switch')),
+          )
+          .value,
+      isFalse,
+    );
 
     tester
         .widget<SegmentedButton<String>>(
@@ -325,6 +345,30 @@ void main() {
       {kVideoProfileStandard},
     );
     expect(find.byKey(const Key('custom-image-quality-slider')), findsOneWidget);
+  });
+
+  testWidgets('the Text profile shows a stored choice of no sound', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      controls(
+        videoProfile: kVideoProfileText,
+        textDisableAudio: true,
+        showVideoProfile: true,
+        showTextProfile: true,
+        setVideoProfile: (_) {},
+        setTextOptions: (_, __, ___) {},
+      ),
+    );
+
+    expect(
+      tester
+          .widget<Switch>(
+            find.byKey(const Key('custom-image-text-sound-switch')),
+          )
+          .value,
+      isFalse,
+    );
   });
 
   test('stored video profiles are normalised', () {

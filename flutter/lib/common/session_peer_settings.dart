@@ -180,6 +180,10 @@ abstract final class SessionPeerSettingsRegistry {
     key: kOptionTextGrayscale,
     codec: AllowedStringCodec(defaultValue: 'N', allowedValues: {'N', 'Y'}),
   );
+  static const textDisableAudio = PeerOptionSetting<String>(
+    key: kOptionTextDisableAudio,
+    codec: AllowedStringCodec(defaultValue: 'N', allowedValues: {'N', 'Y'}),
+  );
   static const textBitrateKbps = PeerOptionSetting<String>(
     key: kOptionTextBitrateKbps,
     codec: AllowedStringCodec(
@@ -281,6 +285,7 @@ abstract final class SessionPeerSettingsRegistry {
     videoProfile,
     textGrayscale,
     textBitrateKbps,
+    textDisableAudio,
     captureBackend,
     qualityMonitorPosition,
     qualityMonitorDetails,

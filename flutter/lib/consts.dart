@@ -123,6 +123,7 @@ const String kVideoProfileText = "text";
 const double kMovieDefaultTargetFps = 60;
 const String kOptionTextGrayscale = "text-grayscale";
 const String kOptionTextBitrateKbps = "text-bitrate-kbps";
+const String kOptionTextDisableAudio = "text-disable-audio";
 const int kTextDefaultBitrateKbps = 1000;
 const List<int> kTextBitrateChoicesKbps = [500, 1000, 2000, 3000];
 

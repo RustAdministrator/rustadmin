@@ -36,6 +36,7 @@ class _MobileCustomImageQualityControlsState
   bool _hostHasTextProfile = false;
   bool _textGrayscale = false;
   int _textBitrateKbps = kTextDefaultBitrateKbps;
+  bool _textDisableAudio = false;
   bool _loading = true;
 
   SessionID get _sessionId => widget.ffi.sessionId;
@@ -87,6 +88,9 @@ class _MobileCustomImageQualityControlsState
       final textBitrateKbps = int.tryParse(await settings
               .read(SessionPeerSettingsRegistry.textBitrateKbps)) ??
           kTextDefaultBitrateKbps;
+      final textDisableAudio = await settings
+              .read(SessionPeerSettingsRegistry.textDisableAudio) ==
+          'Y';
       final movieMode = videoProfile == kVideoProfileMovie;
       var loadedFps = double.tryParse(fpsOption)?.abs() ??
           (movieMode ? kMovieDefaultTargetFps : kDefaultFps);
@@ -112,6 +116,7 @@ class _MobileCustomImageQualityControlsState
         _hostHasTextProfile = hostHasTextProfile;
         _textGrayscale = textGrayscale;
         _textBitrateKbps = textBitrateKbps;
+        _textDisableAudio = textDisableAudio;
         _showFps = !hideFps;
         _showMoreQuality = !hideMoreQuality;
         _loading = false;
@@ -189,14 +194,17 @@ class _MobileCustomImageQualityControlsState
     }
   }
 
-  Future<void> _setTextOptions(bool grayscale, int bitrateKbps) async {
+  Future<void> _setTextOptions(
+      bool grayscale, int bitrateKbps, bool disableAudio) async {
     _textGrayscale = grayscale;
     _textBitrateKbps = bitrateKbps;
+    _textDisableAudio = disableAudio;
     try {
       await bind.sessionSetTextOptions(
         sessionId: _sessionId,
         grayscale: grayscale,
         bitrateKbps: bitrateKbps,
+        disableAudio: disableAudio,
       );
     } catch (error) {
       debugPrint('Failed to set mobile text profile options: $error');
@@ -226,6 +234,7 @@ class _MobileCustomImageQualityControlsState
         initVideoProfile: _videoProfile,
         initTextGrayscale: _textGrayscale,
         initTextBitrateKbps: _textBitrateKbps,
+        initTextDisableAudio: _textDisableAudio,
         setQuality: _setQuality,
         setFps: _setFps,
         setFpsMode: _setFpsMode,

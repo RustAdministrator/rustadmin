@@ -752,12 +752,12 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Message(msg));
     }
 
-    pub fn set_text_options(&self, grayscale: bool, bitrate_kbps: u32) {
-        let msg = self
-            .lc
-            .write()
-            .unwrap()
-            .set_text_options(grayscale, bitrate_kbps, true);
+    pub fn set_text_options(&self, grayscale: bool, bitrate_kbps: u32, disable_audio: bool) {
+        let msg =
+            self.lc
+                .write()
+                .unwrap()
+                .set_text_options(grayscale, bitrate_kbps, disable_audio, true);
         self.send(Data::Message(msg));
     }
 

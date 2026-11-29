@@ -1953,6 +1953,8 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
   final textBitrateKbps = int.tryParse(
           await settings.read(SessionPeerSettingsRegistry.textBitrateKbps)) ??
       kTextDefaultBitrateKbps;
+  final textDisableAudio =
+      await settings.read(SessionPeerSettingsRegistry.textDisableAudio) == 'Y';
 
   bool? direct;
   try {
@@ -2055,14 +2057,17 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
       initVideoProfile: activeVideoProfile,
       initTextGrayscale: textGrayscale,
       initTextBitrateKbps: textBitrateKbps,
+      initTextDisableAudio: textDisableAudio,
       setQuality: (v) => setCustomValues(quality: v),
       setFps: (v) => setCustomValues(fps: v),
       setFpsMode: (v) => setCustomValues(fpsMode: v, fps: initFps),
       setVideoProfile: (v) => setCustomValues(videoProfile: v),
-      setTextOptions: (grayscale, bitrateKbps) => bind.sessionSetTextOptions(
-          sessionId: sessionId,
-          grayscale: grayscale,
-          bitrateKbps: bitrateKbps),
+      setTextOptions: (grayscale, bitrateKbps, disableAudio) =>
+          bind.sessionSetTextOptions(
+              sessionId: sessionId,
+              grayscale: grayscale,
+              bitrateKbps: bitrateKbps,
+              disableAudio: disableAudio),
       showTextProfile: hostHasTextProfile,
       showFps: !hideFps,
       showMoreQuality: !hideMoreQuality,
