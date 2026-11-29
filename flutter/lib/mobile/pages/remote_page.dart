@@ -492,6 +492,8 @@ class _RemotePageState extends State<RemotePage>
     if (isIOS) {
       ForegroundClipboardSync.instance.setForeground(state == AppLifecycleState.resumed);
     }
+    // In the background neither video nor sound runs.
+    sessionReportAppLifecycle(sessionId, state);
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
       unawaited(_reconnectController.enterForeground());

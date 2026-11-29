@@ -777,6 +777,17 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::ResourcePolicyChanged);
     }
 
+    /// The application went off screen or came back (a phone app in the background). While
+    /// it is off, video and sound are suspended: the host stops sending them, nothing is
+    /// decoded and nothing is played.
+    pub fn update_app_hidden(&self, hidden: bool) {
+        let changed = self.viewer_resources.lock().unwrap().set_app_hidden(hidden);
+        if changed {
+            log::info!("viewer application hidden={hidden}: id={}", self.get_id());
+            self.send(Data::ResourcePolicyChanged);
+        }
+    }
+
     pub(crate) fn local_resource_mode(&self) -> ResourceMode {
         self.viewer_resources.lock().unwrap().local_mode
     }
@@ -798,6 +809,10 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub(crate) fn video_suspended(&self) -> bool {
         self.viewer_resources.lock().unwrap().suspended
+    }
+
+    pub(crate) fn audio_suspended(&self) -> bool {
+        self.viewer_resources.lock().unwrap().audio_suspended
     }
 
     pub(crate) fn movie_resource_runtime(&self) -> (ResourceMode, bool) {
