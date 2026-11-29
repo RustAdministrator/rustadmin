@@ -528,16 +528,17 @@ generate_bridge_files() {
   fi
 
   local bridge_input="$repo_root/src/flutter_ffi.rs"
+  local bridge_freezed="lib/generated_bridge.freezed.dart"
+  local output
   local bridge_outputs=(
     "$flutter_dir/lib/generated_bridge.dart"
-    "$flutter_dir/lib/generated_bridge.freezed.dart"
+    "$flutter_dir/$bridge_freezed"
     "$flutter_dir/macos/Runner/bridge_generated.h"
     "$repo_root/src/bridge_generated.rs"
     "$repo_root/src/bridge_generated.io.rs"
   )
   if [[ "$force_bridge_gen" != "1" ]]; then
     local current=1
-    local output
     for output in "${bridge_outputs[@]}"; do
       if [[ ! -f "$output" || "$output" -ot "$bridge_input" ]]; then
         current=0
@@ -573,11 +574,13 @@ EOF
   echo "Generating flutter_rust_bridge files..."
   local bridge_log
   bridge_log="$(mktemp "${TMPDIR:-/tmp}/rustdesk-bridge-gen.log.XXXXXX")"
+  local -a bridge_codegen_args
   bridge_codegen_args=(
     --rust-input "$bridge_input" \
     --dart-output "$flutter_dir/lib/generated_bridge.dart" \
     --c-output "$flutter_dir/macos/Runner/bridge_generated.h" \
-    --class-name "$bridge_class_name"
+    --class-name "$bridge_class_name" \
+    --no-build-runner
   )
   if [[ -n "$bridge_llvm_compiler_opts" ]]; then
     bridge_codegen_args+=(--llvm-compiler-opts="$bridge_llvm_compiler_opts")
@@ -588,11 +591,31 @@ EOF
     fi
     rm -f "$bridge_log"
   else
-    report_error "flutter_rust_bridge code generation failed. See generator output above."
+    report_error "flutter_rust_bridge code generation failed. See the generator output below."
     cat "$bridge_log" >&2
     rm -f "$bridge_log"
     exit 1
   fi
+
+  # The bridge generator's default build_runner invocation scans the whole app.
+  # Only the bridge needs Freezed, and analyzing Flutter can fail with older analyzers.
+  echo "Generating Freezed bindings for flutter_rust_bridge..."
+  (
+    cd "$flutter_dir"
+    dart run build_runner build --delete-conflicting-outputs --build-filter="$bridge_freezed"
+  )
+
+  for output in "${bridge_outputs[@]}"; do
+    if [[ ! -f "$output" ]]; then
+      report_error "flutter_rust_bridge generation did not create '$output'."
+      exit 1
+    fi
+  done
+
+  (
+    cd "$flutter_dir"
+    dart format --line-length 80 "$bridge_freezed"
+  )
 }
 
 if [[ "$sign_only" -eq 0 ]]; then
