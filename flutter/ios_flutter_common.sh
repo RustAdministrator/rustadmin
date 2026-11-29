@@ -64,6 +64,7 @@ find_frb_codegen() {
 }
 
 generate_ios_bridge() {
+  local bridge_freezed="lib/generated_bridge.freezed.dart"
   local ios_header="${SCRIPT_DIR}/ios/Runner/bridge_generated.h"
 
   local frb_codegen
@@ -80,7 +81,23 @@ generate_ios_bridge() {
     --rust-input "${REPO_DIR}/src/flutter_ffi.rs" \
     --dart-output "${SCRIPT_DIR}/lib/generated_bridge.dart" \
     --c-output "${ios_header}" \
-    --class-name Rustadmin
+    --class-name Rustadmin \
+    --no-build-runner || return $?
+
+  # Limit Freezed to the bridge because the pinned analyzer can fail when
+  # scanning the whole app with newer Dart SDKs.
+  echo "Generating Freezed bindings for flutter_rust_bridge"
+  (
+    cd "${SCRIPT_DIR}" || exit $?
+    dart run build_runner build \
+      --delete-conflicting-outputs \
+      --build-filter="${bridge_freezed}" || exit $?
+    if [[ ! -s "${bridge_freezed}" ]]; then
+      echo "error: Freezed generation did not create a non-empty '${bridge_freezed}'." >&2
+      exit 1
+    fi
+    dart format --line-length 80 "${bridge_freezed}"
+  ) || return $?
 }
 
 prepare_ios_flutter_build() {
