@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/raised_segmented_control.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -185,11 +187,10 @@ void main() {
     );
 
     tester
-        .widget<SegmentedButton<String>>(
+        .widget<RaisedSegmentedControl<String>>(
           find.byKey(const Key('custom-image-video-profile-segmented')),
         )
-        .onSelectionChanged
-        ?.call({kVideoProfileMovie});
+        .onChanged?.call(kVideoProfileMovie);
     await tester.pump();
 
     expect(profiles, [kVideoProfileMovie]);
@@ -213,8 +214,8 @@ void main() {
         width: 320,
         textScale: 2,
         translateText: (value) => switch (value) {
-          'Standard' => 'Стандартный',
-          'Movie mode' => 'Режим кино',
+          'video-profile-standard' => 'Стандартный',
+          'video-profile-movie' => 'Режим кино',
           _ => value,
         },
       ),
@@ -236,6 +237,63 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('the profile labels share one font size and fit their segments', (
+    tester,
+  ) async {
+    const labels = ['Стандартный', 'Режим кино', 'Текст'];
+    await tester.pumpWidget(
+      controls(
+        showQuality: false,
+        showFps: false,
+        showVideoProfile: true,
+        showTextProfile: true,
+        setVideoProfile: (_) {},
+        width: 360,
+        textScale: 1.3,
+        translateText: (value) => switch (value) {
+          'video-profile-standard' => 'Стандартный',
+          'video-profile-movie' => 'Режим кино',
+          'Text mode' => 'Текст',
+          _ => value,
+        },
+      ),
+    );
+
+    // A long label next to a short one used to shrink alone.
+    final sizes = {
+      for (final label in labels)
+        tester.widget<Text>(find.text(label)).style?.fontSize,
+    };
+    expect(sizes.length, 1, reason: '$sizes');
+    expect(sizes.single, isNotNull);
+    expect(sizes.single!, lessThanOrEqualTo(15));
+
+    final control = tester.getSize(
+      find.byKey(const Key('custom-image-video-profile-segmented')),
+    );
+    final segment = control.width / labels.length;
+    for (final label in labels) {
+      expect(tester.getSize(find.text(label)).width, lessThanOrEqualTo(segment));
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('slider values end at one edge and their names start at one', (
+    tester,
+  ) async {
+    await tester.pumpWidget(controls(quality: 100, fps: 60));
+
+    final quality = tester.getRect(
+      find.byKey(const Key('custom-image-quality-value')),
+    );
+    final bitrate = tester.getRect(find.text('Bitrate'));
+    final fps = tester.getRect(find.byKey(const Key('custom-image-fps-value')));
+    // The value does not run into its name.
+    expect(bitrate.left - quality.right, greaterThanOrEqualTo(10));
+    expect(tester.getRect(find.text('FPS')).left - fps.right,
+        greaterThanOrEqualTo(10));
+  });
+
   testWidgets('the Text profile replaces quality and FPS with its options', (
     tester,
   ) async {
@@ -255,11 +313,10 @@ void main() {
         findsNothing);
 
     tester
-        .widget<SegmentedButton<String>>(
+        .widget<RaisedSegmentedControl<String>>(
           find.byKey(const Key('custom-image-video-profile-segmented')),
         )
-        .onSelectionChanged
-        ?.call({kVideoProfileText});
+        .onChanged?.call(kVideoProfileText);
     await tester.pump();
 
     expect(profiles, [kVideoProfileText]);
@@ -276,21 +333,20 @@ void main() {
     expect(grayscale.value, isFalse);
     expect(
       tester
-          .widget<SegmentedButton<int>>(
+          .widget<RaisedSegmentedControl<int>>(
             find.byKey(const Key('custom-image-text-bitrate-segmented')),
           )
           .selected,
-      {kTextDefaultBitrateKbps},
+      kTextDefaultBitrateKbps,
     );
 
     grayscale.onChanged?.call(true);
     await tester.pump();
     tester
-        .widget<SegmentedButton<int>>(
+        .widget<RaisedSegmentedControl<int>>(
           find.byKey(const Key('custom-image-text-bitrate-segmented')),
         )
-        .onSelectionChanged
-        ?.call({500});
+        .onChanged?.call(500);
     await tester.pump();
     expect(options, [(true, 1000, false), (true, 500, false)]);
 
@@ -312,11 +368,10 @@ void main() {
     );
 
     tester
-        .widget<SegmentedButton<String>>(
+        .widget<RaisedSegmentedControl<String>>(
           find.byKey(const Key('custom-image-video-profile-segmented')),
         )
-        .onSelectionChanged
-        ?.call({kVideoProfileStandard});
+        .onChanged?.call(kVideoProfileStandard);
     await tester.pump();
     expect(find.byKey(const Key('custom-image-quality-slider')), findsOneWidget);
     expect(find.byKey(const Key('custom-image-fps-slider')), findsOneWidget);
@@ -338,11 +393,11 @@ void main() {
     expect(find.text('Text mode'), findsNothing);
     expect(
       tester
-          .widget<SegmentedButton<String>>(
+          .widget<RaisedSegmentedControl<String>>(
             find.byKey(const Key('custom-image-video-profile-segmented')),
           )
           .selected,
-      {kVideoProfileStandard},
+      kVideoProfileStandard,
     );
     expect(find.byKey(const Key('custom-image-quality-slider')), findsOneWidget);
   });
@@ -369,6 +424,96 @@ void main() {
           .value,
       isFalse,
     );
+  });
+
+  group('on a phone', () {
+    setUp(() => isMobile = true);
+    tearDown(() => isMobile = false);
+
+    String ru(String value) => switch (value) {
+          'video-profile-standard' => 'Обычный',
+          'video-profile-movie' => 'Кино',
+          'Text mode' => 'Текст',
+          'Bitrate' => 'Битрейт',
+          'FPS' => 'Частота кадров',
+          'Adaptive FPS cap' => 'Адаптивный',
+          'Fixed FPS' => 'Постоянный',
+          _ => value,
+        };
+
+    // The panel of a phone with a large system font: about 238 wide at a text scale
+    // of 1.3. The value used to be cut there and the names broke inside a word.
+    testWidgets('a narrow panel has a name and a value above each slider', (
+      tester,
+    ) async {
+      // In the test font every character is as wide as the font is high, so a shorter
+      // value stands in for "100%", which fits beside the name in a real font.
+      await tester.pumpWidget(
+        controls(
+          quality: 60,
+          fps: 60,
+          showVideoProfile: true,
+          showTextProfile: true,
+          setQuality: (_) {},
+          setFps: (_) {},
+          setFpsMode: (_) {},
+          setVideoProfile: (_) {},
+          width: 238,
+          textScale: 1.3,
+          translateText: ru,
+        ),
+      );
+      expect(tester.takeException(), isNull);
+
+      final name = tester.getRect(find.text('Битрейт'));
+      final value = tester.getRect(
+        find.byKey(const Key('custom-image-quality-value')),
+      );
+      final slider = tester.getRect(
+        find.byKey(const Key('custom-image-quality-slider')),
+      );
+      expect(name.right, lessThan(value.left));
+      expect(value.right, closeTo(238, 0.5));
+      expect(slider.top, greaterThanOrEqualTo(name.bottom - 0.5));
+      // On one line. (The frame rate's name has two words, which the wide test font puts
+      // on two lines; it is not broken inside a word.)
+      expect(name.height, lessThan(2 * 16 * 1.3));
+      expect(
+        tester.getRect(find.text('Частота кадров')).height,
+        lessThan(3 * 16 * 1.3),
+      );
+    });
+
+    testWidgets('every switch of the panel has labels of one size', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        controls(
+          showVideoProfile: true,
+          showTextProfile: true,
+          setFpsMode: (_) {},
+          setVideoProfile: (_) {},
+          width: 238,
+          textScale: 1.3,
+          translateText: ru,
+        ),
+      );
+
+      final sizes = {
+        for (final label in [
+          'Обычный',
+          'Кино',
+          'Текст',
+          'Адаптивный',
+          'Постоянный',
+        ])
+          tester.widget<Text>(find.text(label)).style?.fontSize,
+      };
+      expect(sizes.length, 1, reason: '$sizes');
+      // Not shrunk into something unreadable.
+      expect(sizes.single!, greaterThanOrEqualTo(8));
+      expect(tester.takeException(), isNull);
+    });
   });
 
   test('stored video profiles are normalised', () {

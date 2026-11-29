@@ -6,6 +6,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:get/get.dart';
 
 import '../remote_display_settings.dart';
+import 'raised_segmented_control.dart';
 
 Widget customImageQualityWidget({
   required double initQuality,
@@ -272,6 +273,31 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
     final textBitrateValue = _textBitrateValue;
     final textDisableAudioValue = _textDisableAudioValue;
     final translateText = widget.translateText ?? translate;
+    // One text size for the whole panel. On a phone it is the size of the list the panel
+    // sits in (the quality choices above it); the desktop dialog keeps its own.
+    final labelSize = isMobile ? 16.0 : 15.0;
+    final labelStyle = TextStyle(fontSize: labelSize);
+    final segmentedHeight = isMobile ? 48.0 : 40.0;
+    // Between the blocks of the panel.
+    final blockGap = isMobile ? 10.0 : 6.0;
+    // Short names: three of them share the width of a phone's panel.
+    final profileLabels = [
+      translateText('video-profile-standard'),
+      translateText('video-profile-movie'),
+      if (showTextProfile) translateText('Text mode'),
+    ];
+    // In Mbit/s, the unit is in the heading: four values share that width.
+    String bitrateLabel(int kbps) => kbps % 1000 == 0
+        ? '${kbps ~/ 1000}'
+        : (kbps / 1000).toStringAsFixed(1);
+    final bitrateLabels = [
+      for (final kbps in kTextBitrateChoicesKbps) bitrateLabel(kbps),
+    ];
+    final fpsModeLabels = [
+      translateText('Adaptive FPS cap'),
+      translateText('Fixed FPS'),
+    ];
+    final mobileFpsMode = isMobile && showFps && showFpsMode;
     // The Text profile sets quality and frame rate itself: a bitrate target and 10 frames a
     // second at most.
     bool textProfileSelected() =>
@@ -286,77 +312,131 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
       debouncerQuality.value = qualityValue.value;
     }
 
+    // A phone's panel is narrow: the name and the value share a line, and the slider has
+    // the next one to itself. Side by side, as in the desktop dialog, the value was cut
+    // and the name broke in the middle of a word.
+    Widget namedSlider(Widget name, Widget value, Widget slider) {
+      return Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: name),
+              const SizedBox(width: 10),
+              value,
+            ],
+          ),
+          SliderTheme(
+            // The track starts close to the edge the names start at.
+            data: SliderTheme.of(context).copyWith(
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+            ),
+            child: slider,
+          ),
+        ],
+      );
+    }
+
+    return LayoutBuilder(builder: (context, constraints) {
+    // One size for the labels of every switch of the panel, also of those not shown at
+    // the moment: the largest at which the tightest of them fits.
+    final textScaler = MediaQuery.textScalerOf(context);
+    final segmentStyle =
+        Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
+    double fitted(List<String> labels) => RaisedSegmentedControl.fittedFontSize(
+          labels: labels,
+          fontSize: labelSize,
+          available: RaisedSegmentedControl.labelWidth(
+            constraints.maxWidth,
+            labels.length,
+          ),
+          style: segmentStyle,
+          textScaler: textScaler,
+        );
+    final segmentedSize = [
+      if (showVideoProfile) fitted(profileLabels),
+      if (showTextProfile) fitted(bitrateLabels),
+      if (mobileFpsMode) fitted(fpsModeLabels),
+      labelSize,
+    ].reduce((a, b) => a < b ? a : b);
     return Column(
       children: [
         if (showQuality)
-          Obx(
-          () => textProfileSelected() ? const SizedBox.shrink() : Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: Slider(
-                  key: const Key('custom-image-quality-slider'),
-                  value: qualityValue.value,
-                  min: kMinQuality,
-                  max: moreQualityChecked.value ? kMaxMoreQuality : kMaxQuality,
-                  divisions: moreQualityChecked.value
-                      ? ((kMaxMoreQuality - kMinQuality) / 10).round()
-                      : ((kMaxQuality - kMinQuality) / 5).round(),
-                  onChanged: setQuality == null
-                      ? null
-                      : (double value) async {
-                          qualityValue.value = value;
-                          debouncerQuality.value = value;
-                        },
-                ),
-              ),
-              Expanded(
-                flex: 1,
-                child: Text(
-                  '${qualityValue.value.round()}%',
-                  style: const TextStyle(fontSize: 15),
-                ),
-              ),
-              Expanded(
-                flex: isMobile ? 2 : 1,
-                child: Text(
-                  translateText('Bitrate'),
-                  style: const TextStyle(fontSize: 15),
-                ),
-              ),
-              // mobile doesn't have enough space
-              if (showMoreQuality && !isMobile)
+          Obx(() {
+            if (textProfileSelected()) return const SizedBox.shrink();
+            final slider = Slider(
+              key: const Key('custom-image-quality-slider'),
+              value: qualityValue.value,
+              min: kMinQuality,
+              max: moreQualityChecked.value ? kMaxMoreQuality : kMaxQuality,
+              divisions: moreQualityChecked.value
+                  ? ((kMaxMoreQuality - kMinQuality) / 10).round()
+                  : ((kMaxQuality - kMinQuality) / 5).round(),
+              onChanged: setQuality == null
+                  ? null
+                  : (double value) async {
+                      qualityValue.value = value;
+                      debouncerQuality.value = value;
+                    },
+            );
+            final value = Text(
+              '${qualityValue.value.round()}%',
+              key: const Key('custom-image-quality-value'),
+              textAlign: TextAlign.end,
+              maxLines: 1,
+              softWrap: false,
+              style: labelStyle,
+            );
+            final name = Text(translateText('Bitrate'), style: labelStyle);
+            if (isMobile) {
+              return namedSlider(name, value, slider);
+            }
+            return Row(
+              children: [
+                Expanded(flex: 3, child: slider),
+                // The values of both sliders end at one edge and their names start at
+                // one.
+                Expanded(flex: 1, child: value),
+                const SizedBox(width: 10),
+                // The name and "More" share the width the frame rate's name has below, so
+                // that the two rows keep their columns; "More" takes what its text needs.
                 Expanded(
-                  flex: 1,
+                  flex: 2,
                   child: Row(
                     children: [
+                      Expanded(child: name),
+                      if (showMoreQuality) ...[
+                        Checkbox(
+                          value: moreQualityChecked.value,
+                          onChanged: onMoreChanged,
+                        ),
+                        Text(
+                          translateText('More'),
+                          maxLines: 1,
+                          softWrap: false,
+                          style: labelStyle,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            );
+          }),
+        if (showQuality && showMoreQuality && isMobile)
+          Obx(
+            () => textProfileSelected()
+                ? const SizedBox.shrink()
+                : Row(
+                    children: [
+                      Expanded(
+                        child: Text(translateText('More'), style: labelStyle),
+                      ),
                       Checkbox(
                         value: moreQualityChecked.value,
                         onChanged: onMoreChanged,
                       ),
-                      Expanded(child: Text(translateText('More'))),
                     ],
                   ),
-                ),
-            ],
-          ),
-        ),
-        if (showQuality && showMoreQuality && isMobile)
-          Obx(
-            () => textProfileSelected() ? const SizedBox.shrink() : Row(
-              children: [
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: Checkbox(
-                      value: moreQualityChecked.value,
-                      onChanged: onMoreChanged,
-                    ),
-                  ),
-                ),
-                Expanded(child: Text(translateText('More'))),
-              ],
-            ),
           ),
         if (showVideoProfile)
           Obx(() {
@@ -369,61 +449,36 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                SizedBox(height: blockGap),
                 Text(
                   translateText('Video profile'),
-                  style: const TextStyle(fontSize: 15),
+                  style: labelStyle,
                 ),
                 const SizedBox(height: 6),
-                SizedBox(
-                  width: double.infinity,
-                  height: isMobile ? 48 : 40,
-                  child: SegmentedButton<String>(
-                    key: const Key('custom-image-video-profile-segmented'),
-                    expandedInsets: EdgeInsets.zero,
-                    showSelectedIcon: false,
-                    segments: [
-                      ButtonSegment(
-                        value: kVideoProfileStandard,
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            translateText('Standard'),
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
-                        ),
+                RaisedSegmentedControl<String>(
+                  key: const Key('custom-image-video-profile-segmented'),
+                  height: segmentedHeight,
+                  fontSize: segmentedSize,
+                  fitLabels: false,
+                  segments: [
+                    RaisedSegment(
+                      value: kVideoProfileStandard,
+                      label: profileLabels[0],
+                    ),
+                    RaisedSegment(
+                      value: kVideoProfileMovie,
+                      label: profileLabels[1],
+                    ),
+                    if (showTextProfile)
+                      RaisedSegment(
+                        value: kVideoProfileText,
+                        label: profileLabels[2],
                       ),
-                      ButtonSegment(
-                        value: kVideoProfileMovie,
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            translateText('Movie mode'),
-                            maxLines: 1,
-                            softWrap: false,
-                          ),
-                        ),
-                      ),
-                      if (showTextProfile)
-                        ButtonSegment(
-                          value: kVideoProfileText,
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              translateText('Text mode'),
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                    ],
-                    selected: {videoProfileValue.value},
-                    onSelectionChanged: setVideoProfile == null
-                        ? null
-                        : (values) => selectVideoProfile(values.first),
-                  ),
+                  ],
+                  selected: videoProfileValue.value,
+                  onChanged: setVideoProfile == null ? null : selectVideoProfile,
                 ),
-                const SizedBox(height: 6),
+                SizedBox(height: blockGap),
               ],
             );
           }),
@@ -445,46 +500,31 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  translateText('Text mode bitrate'),
-                  style: const TextStyle(fontSize: 15),
+                  '${translateText('Text mode bitrate')}, ${translateText('Mbit/s')}',
+                  style: labelStyle,
                 ),
                 const SizedBox(height: 6),
-                SizedBox(
-                  width: double.infinity,
-                  height: isMobile ? 48 : 40,
-                  child: SegmentedButton<int>(
-                    key: const Key('custom-image-text-bitrate-segmented'),
-                    expandedInsets: EdgeInsets.zero,
-                    showSelectedIcon: false,
-                    segments: [
-                      for (final kbps in kTextBitrateChoicesKbps)
-                        ButtonSegment(
-                          value: kbps,
-                          label: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              kbps % 1000 == 0
-                                  ? '${kbps ~/ 1000} ${translateText('Mbit/s')}'
-                                  : '$kbps ${translateText('kbit/s')}',
-                              maxLines: 1,
-                              softWrap: false,
-                            ),
-                          ),
-                        ),
-                    ],
-                    selected: {textBitrateValue.value},
-                    onSelectionChanged: setTextOptions == null
-                        ? null
-                        : (values) =>
-                            changeTextOptions(bitrateKbps: values.first),
-                  ),
+                RaisedSegmentedControl<int>(
+                  key: const Key('custom-image-text-bitrate-segmented'),
+                  height: segmentedHeight,
+                  fontSize: segmentedSize,
+                  fitLabels: false,
+                  segments: [
+                    for (final kbps in kTextBitrateChoicesKbps)
+                      RaisedSegment(value: kbps, label: bitrateLabel(kbps)),
+                  ],
+                  selected: textBitrateValue.value,
+                  onChanged: setTextOptions == null
+                      ? null
+                      : (value) => changeTextOptions(bitrateKbps: value),
                 ),
+                const SizedBox(height: 4),
                 Row(
                   children: [
                     Expanded(
                       child: Text(
                         translateText('Grayscale'),
-                        style: const TextStyle(fontSize: 15),
+                        style: labelStyle,
                       ),
                     ),
                     Switch(
@@ -503,7 +543,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
                     Expanded(
                       child: Text(
                         translateText('Text mode sound'),
-                        style: const TextStyle(fontSize: 15),
+                        style: labelStyle,
                       ),
                     ),
                     Switch(
@@ -527,45 +567,48 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
         if (showFps)
           Column(
             children: [
-              Obx(
-                () => textProfileSelected() ? const SizedBox.shrink() : Row(
+              Obx(() {
+                if (textProfileSelected()) return const SizedBox.shrink();
+                final slider = Slider(
+                  key: const Key('custom-image-fps-slider'),
+                  value: fpsValue.value,
+                  min: kMinFps,
+                  max: kMaxFps,
+                  divisions: ((kMaxFps - kMinFps) / 5).round(),
+                  onChanged: setFps == null
+                      ? null
+                      : (double value) async {
+                          fpsValue.value = value;
+                          debouncerFps.value = value;
+                        },
+                );
+                final value = Text(
+                  '${fpsValue.value.round()}',
+                  key: const Key('custom-image-fps-value'),
+                  textAlign: TextAlign.end,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: labelStyle,
+                );
+                final name = Text(
+                  translateText(showVideoProfile &&
+                          videoProfileValue.value == kVideoProfileMovie
+                      ? 'Target FPS'
+                      : widget.fpsLabel),
+                  style: labelStyle,
+                );
+                if (isMobile) {
+                  return namedSlider(name, value, slider);
+                }
+                return Row(
                   children: [
-                    Expanded(
-                      flex: 3,
-                      child: Slider(
-                        key: const Key('custom-image-fps-slider'),
-                        value: fpsValue.value,
-                        min: kMinFps,
-                        max: kMaxFps,
-                        divisions: ((kMaxFps - kMinFps) / 5).round(),
-                        onChanged: setFps == null
-                            ? null
-                            : (double value) async {
-                                fpsValue.value = value;
-                                debouncerFps.value = value;
-                              },
-                      ),
-                    ),
-                    Expanded(
-                      flex: 1,
-                      child: Text(
-                        '${fpsValue.value.round()}',
-                        style: const TextStyle(fontSize: 15),
-                      ),
-                    ),
-                    Expanded(
-                      flex: 2,
-                      child: Text(
-                        translateText(showVideoProfile &&
-                                videoProfileValue.value == kVideoProfileMovie
-                            ? 'Target FPS'
-                            : widget.fpsLabel),
-                        style: const TextStyle(fontSize: 15),
-                      ),
-                    ),
+                    Expanded(flex: 3, child: slider),
+                    Expanded(flex: 1, child: value),
+                    const SizedBox(width: 10),
+                    Expanded(flex: 2, child: name),
                   ],
-                ),
-              ),
+                );
+              }),
               if (showFpsMode)
                 Obx(() {
                 if (showVideoProfile &&
@@ -582,40 +625,29 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      SizedBox(height: blockGap),
                       Text(
                         translateText('FPS mode'),
-                        style: const TextStyle(fontSize: 15),
+                        style: labelStyle,
                       ),
                       const SizedBox(height: 6),
-                      SizedBox(
-                        width: double.infinity,
-                        child: SegmentedButton<String>(
-                          key: const Key('custom-image-fps-mode-segmented'),
-                          expandedInsets: EdgeInsets.zero,
-                          showSelectedIcon: false,
-                          segments: [
-                            ButtonSegment(
-                              value: kCustomFpsModeAdaptive,
-                              label: Text(
-                                translateText('Adaptive FPS cap'),
-                                maxLines: 2,
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                            ButtonSegment(
-                              value: kCustomFpsModeFixed,
-                              label: Text(
-                                translateText('Fixed FPS'),
-                                maxLines: 2,
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                          ],
-                          selected: {fpsModeValue.value},
-                          onSelectionChanged: setFpsMode == null
-                              ? null
-                              : (values) => selectFpsMode(values.first),
-                        ),
+                      RaisedSegmentedControl<String>(
+                        key: const Key('custom-image-fps-mode-segmented'),
+                        height: segmentedHeight,
+                        fontSize: segmentedSize,
+                        fitLabels: false,
+                        segments: [
+                          RaisedSegment(
+                            value: kCustomFpsModeAdaptive,
+                            label: fpsModeLabels[0],
+                          ),
+                          RaisedSegment(
+                            value: kCustomFpsModeFixed,
+                            label: fpsModeLabels[1],
+                          ),
+                        ],
+                        selected: fpsModeValue.value,
+                        onChanged: setFpsMode == null ? null : selectFpsMode,
                       ),
                     ],
                   );
@@ -627,7 +659,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
                       flex: 1,
                       child: Text(
                         translateText('FPS mode'),
-                        style: const TextStyle(fontSize: 15),
+                        style: labelStyle,
                       ),
                     ),
                     Expanded(
@@ -662,6 +694,7 @@ class _CustomImageQualityWidgetState extends State<CustomImageQualityWidget> {
           ),
       ],
     );
+    });
   }
 }
 
