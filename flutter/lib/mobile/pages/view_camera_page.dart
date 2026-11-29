@@ -161,10 +161,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // In the background neither video nor sound runs.
-    sessionReportAppLifecycle(sessionId, state);
-  }
+  void didChangeAppLifecycleState(AppLifecycleState state) {}
 
   @override
   void didChangeMetrics() {

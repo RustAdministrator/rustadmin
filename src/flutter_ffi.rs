@@ -773,19 +773,6 @@ pub fn session_set_video_profile(session_id: SessionID, value: String) {
     }
 }
 
-/// The Text profile's options of a session: grayscale, the bitrate target in kbit/s
-/// (200-4000), and whether the profile runs without sound.
-pub fn session_set_text_options(
-    session_id: SessionID,
-    grayscale: bool,
-    bitrate_kbps: i32,
-    disable_audio: bool,
-) {
-    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.set_text_options(grayscale, bitrate_kbps.max(0) as u32, disable_audio);
-    }
-}
-
 pub fn session_set_capture_backend(session_id: SessionID, value: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.set_capture_backend(value);
@@ -802,14 +789,6 @@ pub fn session_get_resource_mode(session_id: SessionID, remote: bool) -> SyncRet
     SyncReturn(sessions::get_session_by_session_id(&session_id)
         .map(|session| session.get_resource_mode(remote))
         .unwrap_or_else(|| "normal".to_owned()))
-}
-
-/// The application is off screen (`hidden`) or back. Off screen the video and the sound of
-/// the session are suspended; the video resumes with a refresh.
-pub fn session_set_app_hidden(session_id: SessionID, hidden: bool) {
-    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.update_app_hidden(hidden);
-    }
 }
 
 pub fn session_update_video_visibility(

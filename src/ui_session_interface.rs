@@ -752,15 +752,6 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Message(msg));
     }
 
-    pub fn set_text_options(&self, grayscale: bool, bitrate_kbps: u32, disable_audio: bool) {
-        let msg =
-            self.lc
-                .write()
-                .unwrap()
-                .set_text_options(grayscale, bitrate_kbps, disable_audio, true);
-        self.send(Data::Message(msg));
-    }
-
     pub fn set_capture_backend(&self, value: String) {
         let msg = self.lc.write().unwrap().set_capture_backend(value, true);
         self.send(Data::Message(msg));
@@ -786,17 +777,6 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::ResourcePolicyChanged);
     }
 
-    /// The application went off screen or came back (a phone app in the background). While
-    /// it is off, video and sound are suspended: the host stops sending them, nothing is
-    /// decoded and nothing is played.
-    pub fn update_app_hidden(&self, hidden: bool) {
-        let changed = self.viewer_resources.lock().unwrap().set_app_hidden(hidden);
-        if changed {
-            log::info!("viewer application hidden={hidden}: id={}", self.get_id());
-            self.send(Data::ResourcePolicyChanged);
-        }
-    }
-
     pub(crate) fn local_resource_mode(&self) -> ResourceMode {
         self.viewer_resources.lock().unwrap().local_mode
     }
@@ -818,10 +798,6 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub(crate) fn video_suspended(&self) -> bool {
         self.viewer_resources.lock().unwrap().suspended
-    }
-
-    pub(crate) fn audio_suspended(&self) -> bool {
-        self.viewer_resources.lock().unwrap().audio_suspended
     }
 
     pub(crate) fn movie_resource_runtime(&self) -> (ResourceMode, bool) {
@@ -2833,14 +2809,6 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         *self.last_audit_note.lock().unwrap() = String::new();
         // Save recent peers, then push event to flutter. So flutter can refresh peer page.
         self.lc.write().unwrap().handle_peer_info(&pi);
-        let standard = self
-            .lc
-            .write()
-            .unwrap()
-            .standard_for_host_without_text_profile();
-        if let Some(msg) = standard {
-            self.send(Data::Message(msg));
-        }
         self.set_peer_info(&pi);
         if self.is_file_transfer() {
             self.close_success();

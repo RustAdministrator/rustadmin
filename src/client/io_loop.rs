@@ -100,17 +100,6 @@ impl<T: InvokeUiSession> Drop for ConnectionRenderLifetime<T> {
     }
 }
 
-/// What the host is told about sound when the application goes off screen or comes back.
-/// Off screen there is none. Back, it is the user's own setting again: sound that the user
-/// has switched off stays off.
-fn suspended_audio_option(suspended: bool, user_disabled: bool) -> BoolOption {
-    if suspended || user_disabled {
-        BoolOption::Yes
-    } else {
-        BoolOption::No
-    }
-}
-
 fn client_outbound_message_kind(message: &Message) -> &'static str {
     if let Some(message::Union::Misc(misc)) = &message.union {
         if matches!(&misc.union, Some(misc::Union::VideoFeedback(_))) {
@@ -425,9 +414,6 @@ pub struct Remote<T: InvokeUiSession> {
     last_hwcodec_generation: u64,
     last_sent_resource_mode: Option<ResourceMode>,
     last_sent_video_suspended: Option<bool>,
-    /// Whether the host was last told to stop the sound because the application is hidden.
-    /// `None`: nothing was sent, the host has the user's own setting from the login.
-    last_sent_audio_suspended: Option<bool>,
     resource_resume_pending: bool,
     last_supported_resource_mode: Option<ResourceMode>,
     // What the host reports about its cursor, waiting for the picture it belongs to.
@@ -499,7 +485,6 @@ impl<T: InvokeUiSession> Remote<T> {
             last_hwcodec_generation: 0,
             last_sent_resource_mode: None,
             last_sent_video_suspended: None,
-            last_sent_audio_suspended: None,
             resource_resume_pending: false,
             last_supported_resource_mode: None,
             cursor_delay: Default::default(),
@@ -531,7 +516,7 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    fn resource_policy_snapshot(&self) -> (ResourceMode, ResourceMode, bool, bool) {
+    fn resource_policy_snapshot(&self) -> (ResourceMode, ResourceMode, bool) {
         let (local, remote, recording) = {
             let lc = self.handler.lc.read().unwrap();
             (
@@ -542,8 +527,7 @@ impl<T: InvokeUiSession> Remote<T> {
         };
         let resources = self.handler.viewer_resources.lock().unwrap();
         let suspended = resources.should_suspend(local, recording);
-        let audio_suspended = resources.should_suspend_audio(recording);
-        (local, remote, suspended, audio_suspended)
+        (local, remote, suspended)
     }
 
     fn suspend_video_locally(&mut self) {
@@ -597,7 +581,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     async fn sync_resource_policy_to_peer(&mut self, peer: &mut Stream) {
-        let (local, requested, suspended, audio_suspended) = self.resource_policy_snapshot();
+        let (local, requested, suspended) = self.resource_policy_snapshot();
         let (previous_local_mode, previous_suspended) = {
             let mut resources = self.handler.viewer_resources.lock().unwrap();
             let previous = (
@@ -606,8 +590,6 @@ impl<T: InvokeUiSession> Remote<T> {
             );
             resources.local_mode = local;
             resources.suspended = suspended;
-            // Frames that are still on their way are not played.
-            resources.audio_suspended = audio_suspended;
             previous
         };
         let local_mode_changed = previous_local_mode != local;
@@ -630,12 +612,8 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         }
 
-        // The sound setting is sent only when the suspension changes: until then the host has
-        // the user's own setting from the login, which this must not overwrite.
-        let audio_changed = self.last_sent_audio_suspended.unwrap_or(false) != audio_suspended;
         let wire_changed = self.last_sent_resource_mode != Some(requested)
-            || self.last_sent_video_suspended != Some(suspended)
-            || audio_changed;
+            || self.last_sent_video_suspended != Some(suspended);
         if wire_changed {
             let mut option = OptionMessage::new();
             requested.write_option(&mut option);
@@ -645,16 +623,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 BoolOption::No
             })
             .into();
-            if audio_changed {
-                // The user's own setting, or a Text profile that runs without sound.
-                let user_disabled = self.handler.lc.read().unwrap().audio_disabled();
-                option.disable_audio =
-                    suspended_audio_option(audio_suspended, user_disabled).into();
-                log::info!(
-                    "viewer sound suspended={audio_suspended}: the application is {}",
-                    if audio_suspended { "hidden" } else { "back" }
-                );
-            }
             let mut misc = Misc::new();
             misc.set_option(option);
             let mut message = Message::new();
@@ -663,7 +631,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 Ok(()) => {
                     self.last_sent_resource_mode = Some(requested);
                     self.last_sent_video_suspended = Some(suspended);
-                    self.last_sent_audio_suspended = Some(audio_suspended);
                 }
                 Err(error) => {
                     log::warn!(
@@ -4049,9 +4016,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {
-                    if !self.handler.lc.read().unwrap().audio_disabled()
-                        && !self.handler.audio_suspended()
-                    {
+                    if !self.handler.lc.read().unwrap().disable_audio.v {
                         self.audio_sender
                             .send(MediaData::AudioFrame(Box::new(frame)))
                             .ok();
@@ -4722,19 +4687,6 @@ mod tests {
     use hbb_common::message_proto::{message, KeyEvent, Message, MouseEvent, PointerDeviceEvent};
     use hbb_common::resource_policy::ResourceMode;
     use hbb_common::tokio::time::{Duration, Instant};
-
-    /// In the background the host sends no sound. Back on screen it gets the user's own
-    /// setting: sound that the user has switched off stays off.
-    #[test]
-    fn a_hidden_application_stops_the_sound_and_returns_the_users_setting() {
-        use super::suspended_audio_option;
-        use hbb_common::message_proto::option_message::BoolOption;
-
-        assert_eq!(suspended_audio_option(true, false), BoolOption::Yes);
-        assert_eq!(suspended_audio_option(true, true), BoolOption::Yes);
-        assert_eq!(suspended_audio_option(false, false), BoolOption::No);
-        assert_eq!(suspended_audio_option(false, true), BoolOption::Yes);
-    }
 
     #[test]
     fn resource_mode_projects_movie_as_standard_without_buffering() {

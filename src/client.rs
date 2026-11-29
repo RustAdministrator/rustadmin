@@ -37,7 +37,7 @@ use crate::{
     secure_tcp,
     ui_interface::{get_builtin_option, resolve_avatar_url, use_texture_render},
     ui_session_interface::{InvokeUiSession, Session},
-    video_profile::{text_bitrate_kbps, VideoProfile, MOVIE_DEFAULT_TARGET_FPS, TEXT_MAX_FPS},
+    video_profile::{VideoProfile, MOVIE_DEFAULT_TARGET_FPS},
     wrap_direct_public_key_symmetric_value_with_identity,
 };
 
@@ -150,15 +150,6 @@ const MIN_CUSTOM_FPS: i32 = 5;
 const MAX_CUSTOM_FPS: i32 = 120;
 #[cfg(feature = "quic-transport")]
 const AUTO_QUIC_RACE_TIMEOUT: Duration = Duration::from_millis(1_500);
-
-fn bool_option(value: bool) -> hbb_common::protobuf::EnumOrUnknown<BoolOption> {
-    if value {
-        BoolOption::Yes
-    } else {
-        BoolOption::No
-    }
-    .into()
-}
 
 fn movie_video_frame_obsolete(frame: &VideoFrame, newest_capture_time_ms: u64) -> bool {
     frame.capture_time_ms > 0
@@ -4014,11 +4005,12 @@ impl LoginConfigHandler {
             .into();
         } else if name == "disable-audio" {
             config.disable_audio.v = !config.disable_audio.v;
-            // Switching the session's sound on does not bring it back in a Text profile that
-            // runs without it.
-            let profile_mutes =
-                self.supported_encoding.text_mode && self.text_profile_wants_no_sound();
-            option.disable_audio = bool_option(config.disable_audio.v || profile_mutes);
+            option.disable_audio = (if config.disable_audio.v {
+                BoolOption::Yes
+            } else {
+                BoolOption::No
+            })
+            .into();
         } else if name == "disable-clipboard" {
             config.disable_clipboard.v = !config.disable_clipboard.v;
             option.disable_clipboard = (if config.disable_clipboard.v {
@@ -4205,17 +4197,6 @@ impl LoginConfigHandler {
                 .clamp(MIN_CUSTOM_FPS, MAX_CUSTOM_FPS);
             msg.custom_fps = target_fps;
             *self.custom_fps.lock().unwrap() = Some(target_fps as usize);
-        } else if video_profile == VideoProfile::Text {
-            let (grayscale, bitrate_kbps) = self.text_options();
-            msg.custom_fps = TEXT_MAX_FPS as i32;
-            *self.custom_fps.lock().unwrap() = Some(TEXT_MAX_FPS as usize);
-            msg.text_grayscale = bool_option(grayscale);
-            msg.text_bitrate_kbps = bitrate_kbps;
-            // The profile without sound. A host without the profile gets its sound back with
-            // the Standard profile (`standard_for_host_without_text_profile`).
-            if self.text_profile_wants_no_sound() {
-                msg.disable_audio = BoolOption::Yes.into();
-            }
         }
         log::info!(
             "video profile initial option send: id={}, requested={}, target_fps={}",
@@ -4573,7 +4554,6 @@ impl LoginConfigHandler {
 
     pub fn set_video_profile(&mut self, value: String, save_config: bool) -> Message {
         let profile = VideoProfile::from_config(&value);
-        let previous = VideoProfile::from_config(&self.get_option(keys::OPTION_VIDEO_PROFILE));
         let target_fps = self
             .get_option(keys::OPTION_CUSTOM_FPS)
             .parse::<i32>()
@@ -4581,38 +4561,16 @@ impl LoginConfigHandler {
             .and_then(i32::checked_abs)
             .unwrap_or(MOVIE_DEFAULT_TARGET_FPS as i32)
             .clamp(MIN_CUSTOM_FPS, MAX_CUSTOM_FPS);
-        let mut option = OptionMessage {
-            video_profile: profile.wire_value().into(),
-            ..Default::default()
-        };
-        match profile {
-            VideoProfile::Movie => option.custom_fps = target_fps,
-            VideoProfile::Text => {
-                let (grayscale, bitrate_kbps) = self.text_options();
-                option.custom_fps = TEXT_MAX_FPS as i32;
-                option.text_grayscale = bool_option(grayscale);
-                option.text_bitrate_kbps = bitrate_kbps;
-                // The cap of the viewer's frame rate control too.
-                *self.custom_fps.lock().unwrap() = Some(TEXT_MAX_FPS as usize);
-            }
-            // Leaving the Text profile: the host would otherwise keep its 10 frames a second.
-            // Standard gets the frame rate it gets at login.
-            VideoProfile::Standard if previous == VideoProfile::Text => {
-                option.custom_fps = self.standard_custom_fps();
-                *self.custom_fps.lock().unwrap() = Some(option.custom_fps.unsigned_abs() as usize);
-            }
-            VideoProfile::Standard => {}
-        }
-        // The Text profile can run without sound. Entering it switches the sound off, leaving
-        // it returns the session's own setting.
-        let no_sound_option = self.get_option(keys::OPTION_TEXT_DISABLE_AUDIO) == "Y";
-        let muted_before = previous == VideoProfile::Text && no_sound_option;
-        let muted_now = profile == VideoProfile::Text && no_sound_option;
-        if muted_before != muted_now {
-            option.disable_audio = bool_option(self.config.disable_audio.v || muted_now);
-        }
         let mut misc = Misc::new();
-        misc.set_option(option);
+        misc.set_option(OptionMessage {
+            video_profile: profile.wire_value().into(),
+            custom_fps: if profile == VideoProfile::Movie {
+                target_fps
+            } else {
+                0
+            },
+            ..Default::default()
+        });
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         if save_config {
@@ -4627,113 +4585,13 @@ impl LoginConfigHandler {
             "video profile option send: id={}, requested={}, target_fps={}",
             self.id,
             profile.config_value(),
-            match profile {
-                VideoProfile::Movie => target_fps,
-                VideoProfile::Text => TEXT_MAX_FPS as i32,
-                VideoProfile::Standard => 0,
+            if profile == VideoProfile::Movie {
+                target_fps
+            } else {
+                0
             }
         );
         msg_out
-    }
-
-    /// The Text profile was chosen for this peer, but its host does not have it (it was
-    /// downgraded): it took the profile as Standard at login but kept its 10 frames a second.
-    /// Returns Standard with its frame rate to send; the stored choice stays.
-    pub fn standard_for_host_without_text_profile(&mut self) -> Option<Message> {
-        let profile = VideoProfile::from_config(&self.get_option(keys::OPTION_VIDEO_PROFILE));
-        if profile != VideoProfile::Text || self.supported_encoding.text_mode {
-            return None;
-        }
-        log::info!(
-            "video profile: id={}, the host has no Text profile, Standard is used",
-            self.id
-        );
-        Some(self.set_video_profile(VideoProfile::Standard.config_value().to_owned(), false))
-    }
-
-    /// The Text profile is chosen for this peer with its sound switched off.
-    fn text_profile_wants_no_sound(&self) -> bool {
-        VideoProfile::from_config(&self.get_option(keys::OPTION_VIDEO_PROFILE))
-            == VideoProfile::Text
-            && self.get_option(keys::OPTION_TEXT_DISABLE_AUDIO) == "Y"
-    }
-
-    /// Whether the session runs without sound: the user's own setting, or the Text profile
-    /// set to run without it on a host that has the profile.
-    pub fn audio_disabled(&self) -> bool {
-        self.config.disable_audio.v
-            || (self.supported_encoding.text_mode && self.text_profile_wants_no_sound())
-    }
-
-    /// The Text profile's options from the peer config: grayscale, and the bitrate target.
-    fn text_options(&self) -> (bool, u32) {
-        let grayscale = self.get_option(keys::OPTION_TEXT_GRAYSCALE) == "Y";
-        let bitrate_kbps = text_bitrate_kbps(
-            self.get_option(keys::OPTION_TEXT_BITRATE_KBPS)
-                .parse()
-                .unwrap_or(0),
-        );
-        (grayscale, bitrate_kbps)
-    }
-
-    /// The custom frame rate the Standard profile sends at login (wire value, negative for a
-    /// fixed rate).
-    fn standard_custom_fps(&self) -> i32 {
-        let allow_more = !crate::using_public_server() || self.direct == Some(true);
-        Self::image_quality_option_for_config(&self.config, &self.image_quality, false, allow_more)
-            .map(|option| option.custom_fps)
-            .filter(|fps| *fps != 0)
-            .unwrap_or(DEFAULT_CUSTOM_FPS)
-    }
-
-    /// Changes the Text profile's options and sends them; the host applies them while the
-    /// session is in the profile.
-    pub fn set_text_options(
-        &mut self,
-        grayscale: bool,
-        bitrate_kbps: u32,
-        disable_audio: bool,
-        save_config: bool,
-    ) -> Message {
-        let bitrate_kbps = text_bitrate_kbps(bitrate_kbps);
-        let in_profile = VideoProfile::from_config(&self.get_option(keys::OPTION_VIDEO_PROFILE))
-            == VideoProfile::Text;
-        let sound_changed =
-            (self.get_option(keys::OPTION_TEXT_DISABLE_AUDIO) == "Y") != disable_audio;
-        if save_config {
-            let mut config = self.load_config();
-            config.options.insert(
-                keys::OPTION_TEXT_GRAYSCALE.to_owned(),
-                if grayscale { "Y" } else { "N" }.to_owned(),
-            );
-            config.options.insert(
-                keys::OPTION_TEXT_BITRATE_KBPS.to_owned(),
-                bitrate_kbps.to_string(),
-            );
-            config.options.insert(
-                keys::OPTION_TEXT_DISABLE_AUDIO.to_owned(),
-                if disable_audio { "Y" } else { "N" }.to_owned(),
-            );
-            self.save_config(config);
-        }
-        log::info!(
-            "text profile options send: id={}, grayscale={}, bitrate_kbps={}, no_sound={}",
-            self.id,
-            grayscale,
-            bitrate_kbps,
-            disable_audio
-        );
-        let mut option = OptionMessage {
-            text_grayscale: bool_option(grayscale),
-            text_bitrate_kbps: bitrate_kbps,
-            ..Default::default()
-        };
-        // The sound follows the switch at once while the session is in the profile; outside
-        // it the choice is only stored.
-        if in_profile && sound_changed {
-            option.disable_audio = bool_option(self.config.disable_audio.v || disable_audio);
-        }
-        Self::message_with_option(option)
     }
 
     pub fn get_option(&self, k: &str) -> String {
@@ -7811,99 +7669,6 @@ mod audio_playback_tests {
         lc.config.view_only.v = false;
         lc.config.disable_clipboard.v = true;
         assert!(!lc.remote_clipboard_apply_allowed());
-    }
-
-    #[test]
-    fn the_text_profile_sends_its_options_and_falls_back_on_an_old_host() {
-        fn option(msg: &Message) -> OptionMessage {
-            msg.misc().option().clone()
-        }
-        let mut lc = LoginConfigHandler::default();
-        let text = option(&lc.set_video_profile("text".to_owned(), false));
-        assert_eq!(
-            text.video_profile.enum_value(),
-            Ok(option_message::VideoProfile::VideoProfileText)
-        );
-        assert_eq!(text.custom_fps, TEXT_MAX_FPS as i32);
-        assert_eq!(text.text_bitrate_kbps, 1000);
-        assert_eq!(text.text_grayscale.enum_value(), Ok(BoolOption::No));
-        assert_eq!(*lc.custom_fps.lock().unwrap(), Some(TEXT_MAX_FPS as usize));
-
-        // The choice is stored for this peer; a host that has the profile keeps it.
-        lc.config
-            .options
-            .insert(keys::OPTION_VIDEO_PROFILE.to_owned(), "text".to_owned());
-        lc.supported_encoding.text_mode = true;
-        assert!(lc.standard_for_host_without_text_profile().is_none());
-
-        // A host without it gets Standard and Standard's frame rate, not 10.
-        lc.supported_encoding.text_mode = false;
-        let standard = option(&lc.standard_for_host_without_text_profile().unwrap());
-        assert_eq!(
-            standard.video_profile.enum_value(),
-            Ok(option_message::VideoProfile::VideoProfileStandard)
-        );
-        assert_eq!(standard.custom_fps, DEFAULT_CUSTOM_FPS);
-        assert_eq!(
-            *lc.custom_fps.lock().unwrap(),
-            Some(DEFAULT_CUSTOM_FPS as usize)
-        );
-        assert_eq!(lc.get_option(keys::OPTION_VIDEO_PROFILE), "text");
-    }
-
-    #[test]
-    fn the_text_profile_can_run_without_sound() {
-        fn option(msg: &Message) -> OptionMessage {
-            msg.misc().option().clone()
-        }
-        fn store(lc: &mut LoginConfigHandler, key: &str, value: &str) {
-            lc.config.options.insert(key.to_owned(), value.to_owned());
-        }
-        let sound = |option: &OptionMessage| option.disable_audio.enum_value();
-        let mut lc = LoginConfigHandler::default();
-        lc.supported_encoding.text_mode = true;
-
-        // The switch is off by default: entering the profile leaves the sound alone.
-        let text = option(&lc.set_video_profile("text".to_owned(), false));
-        assert_eq!(sound(&text), Ok(BoolOption::NotSet));
-        store(&mut lc, keys::OPTION_VIDEO_PROFILE, "text");
-        assert!(!lc.audio_disabled());
-
-        // Switched off in the profile: the host is told at once, and frames are not played.
-        let options = option(&lc.set_text_options(false, 1000, true, false));
-        assert_eq!(sound(&options), Ok(BoolOption::Yes));
-        store(&mut lc, keys::OPTION_TEXT_DISABLE_AUDIO, "Y");
-        assert!(lc.audio_disabled());
-        // Another option changes: nothing about the sound is sent again.
-        let options = option(&lc.set_text_options(true, 1000, true, false));
-        assert_eq!(sound(&options), Ok(BoolOption::NotSet));
-
-        // Leaving the profile returns the session's sound, entering it takes it away.
-        let standard = option(&lc.set_video_profile("standard".to_owned(), false));
-        assert_eq!(sound(&standard), Ok(BoolOption::No));
-        store(&mut lc, keys::OPTION_VIDEO_PROFILE, "standard");
-        assert!(!lc.audio_disabled());
-        let text = option(&lc.set_video_profile("text".to_owned(), false));
-        assert_eq!(sound(&text), Ok(BoolOption::Yes));
-        store(&mut lc, keys::OPTION_VIDEO_PROFILE, "text");
-
-        // Sound that the user has switched off stays off when the profile is left.
-        lc.config.disable_audio.v = true;
-        let standard = option(&lc.set_video_profile("standard".to_owned(), false));
-        assert_eq!(sound(&standard), Ok(BoolOption::Yes));
-        lc.config.disable_audio.v = false;
-
-        // Outside the profile the switch is only stored.
-        store(&mut lc, keys::OPTION_VIDEO_PROFILE, "standard");
-        let options = option(&lc.set_text_options(false, 1000, false, false));
-        assert_eq!(sound(&options), Ok(BoolOption::NotSet));
-
-        // A host without the profile runs Standard: its sound is played.
-        store(&mut lc, keys::OPTION_VIDEO_PROFILE, "text");
-        lc.supported_encoding.text_mode = false;
-        assert!(!lc.audio_disabled());
-        let standard = option(&lc.standard_for_host_without_text_profile().unwrap());
-        assert_eq!(sound(&standard), Ok(BoolOption::No));
     }
 
     #[test]

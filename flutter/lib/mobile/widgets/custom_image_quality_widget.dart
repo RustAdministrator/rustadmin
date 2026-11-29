@@ -32,11 +32,6 @@ class _MobileCustomImageQualityControlsState
   bool _showFps = true;
   bool _showMoreQuality = true;
   bool _movieMode = false;
-  String _videoProfile = kVideoProfileStandard;
-  bool _hostHasTextProfile = false;
-  bool _textGrayscale = false;
-  int _textBitrateKbps = kTextDefaultBitrateKbps;
-  bool _textDisableAudio = false;
   bool _loading = true;
 
   SessionID get _sessionId => widget.ffi.sessionId;
@@ -77,20 +72,8 @@ class _MobileCustomImageQualityControlsState
       final settings = SessionPeerSettingsRepository.forSession(_sessionId);
       final fpsOption =
           await settings.readRaw(SessionPeerSettingsRegistry.customFps);
-      final hostHasTextProfile = await sessionHostHasTextProfile(_sessionId);
-      var videoProfile = normalizeVideoProfile(
-          await settings.read(SessionPeerSettingsRegistry.videoProfile));
-      if (videoProfile == kVideoProfileText && !hostHasTextProfile) {
-        videoProfile = kVideoProfileStandard;
-      }
-      final textGrayscale =
-          await settings.read(SessionPeerSettingsRegistry.textGrayscale) == 'Y';
-      final textBitrateKbps = int.tryParse(await settings
-              .read(SessionPeerSettingsRegistry.textBitrateKbps)) ??
-          kTextDefaultBitrateKbps;
-      final textDisableAudio = await settings
-              .read(SessionPeerSettingsRegistry.textDisableAudio) ==
-          'Y';
+      final videoProfile =
+          await settings.read(SessionPeerSettingsRegistry.videoProfile);
       final movieMode = videoProfile == kVideoProfileMovie;
       var loadedFps = double.tryParse(fpsOption)?.abs() ??
           (movieMode ? kMovieDefaultTargetFps : kDefaultFps);
@@ -112,11 +95,6 @@ class _MobileCustomImageQualityControlsState
         _fps = loadedFps;
         _fpsMode = loadedFpsMode;
         _movieMode = movieMode;
-        _videoProfile = videoProfile;
-        _hostHasTextProfile = hostHasTextProfile;
-        _textGrayscale = textGrayscale;
-        _textBitrateKbps = textBitrateKbps;
-        _textDisableAudio = textDisableAudio;
         _showFps = !hideFps;
         _showMoreQuality = !hideMoreQuality;
         _loading = false;
@@ -174,40 +152,21 @@ class _MobileCustomImageQualityControlsState
   }
 
   Future<void> _setVideoProfile(String value) async {
-    final normalized = normalizeVideoProfile(value);
+    final normalized = value == kVideoProfileMovie
+        ? kVideoProfileMovie
+        : kVideoProfileStandard;
     _movieMode = normalized == kVideoProfileMovie;
-    _videoProfile = normalized;
     try {
       await bind.sessionSetVideoProfile(
         sessionId: _sessionId,
         value: normalized,
       );
-      // The Text profile sends its own frame rate.
-      if (normalized != kVideoProfileText) {
-        await bind.sessionSetCustomFps(
-          sessionId: _sessionId,
-          fps: _fpsForMode(_fps),
-        );
-      }
-    } catch (error) {
-      debugPrint('Failed to set mobile video profile: $error');
-    }
-  }
-
-  Future<void> _setTextOptions(
-      bool grayscale, int bitrateKbps, bool disableAudio) async {
-    _textGrayscale = grayscale;
-    _textBitrateKbps = bitrateKbps;
-    _textDisableAudio = disableAudio;
-    try {
-      await bind.sessionSetTextOptions(
+      await bind.sessionSetCustomFps(
         sessionId: _sessionId,
-        grayscale: grayscale,
-        bitrateKbps: bitrateKbps,
-        disableAudio: disableAudio,
+        fps: _fpsForMode(_fps),
       );
     } catch (error) {
-      debugPrint('Failed to set mobile text profile options: $error');
+      debugPrint('Failed to set mobile video profile: $error');
     }
   }
 
@@ -231,16 +190,13 @@ class _MobileCustomImageQualityControlsState
         initQuality: _quality,
         initFps: _fps,
         initFpsMode: _fpsMode,
-        initVideoProfile: _videoProfile,
-        initTextGrayscale: _textGrayscale,
-        initTextBitrateKbps: _textBitrateKbps,
-        initTextDisableAudio: _textDisableAudio,
+        initVideoProfile: _movieMode
+            ? kVideoProfileMovie
+            : kVideoProfileStandard,
         setQuality: _setQuality,
         setFps: _setFps,
         setFpsMode: _setFpsMode,
         setVideoProfile: _setVideoProfile,
-        setTextOptions: _setTextOptions,
-        showTextProfile: _hostHasTextProfile,
         showFps: _showFps,
         showMoreQuality: _showMoreQuality,
         showVideoProfile: true,

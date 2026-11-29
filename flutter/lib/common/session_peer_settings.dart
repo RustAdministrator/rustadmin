@@ -173,22 +173,7 @@ abstract final class SessionPeerSettingsRegistry {
     key: kOptionVideoProfile,
     codec: AllowedStringCodec(
       defaultValue: kVideoProfileStandard,
-      allowedValues: {kVideoProfileStandard, kVideoProfileMovie, kVideoProfileText},
-    ),
-  );
-  static const textGrayscale = PeerOptionSetting<String>(
-    key: kOptionTextGrayscale,
-    codec: AllowedStringCodec(defaultValue: 'N', allowedValues: {'N', 'Y'}),
-  );
-  static const textDisableAudio = PeerOptionSetting<String>(
-    key: kOptionTextDisableAudio,
-    codec: AllowedStringCodec(defaultValue: 'N', allowedValues: {'N', 'Y'}),
-  );
-  static const textBitrateKbps = PeerOptionSetting<String>(
-    key: kOptionTextBitrateKbps,
-    codec: AllowedStringCodec(
-      defaultValue: '1000',
-      allowedValues: {'500', '1000', '2000', '3000'},
+      allowedValues: {kVideoProfileStandard, kVideoProfileMovie},
     ),
   );
   static const captureBackend = PeerOptionSetting<String>(
@@ -283,9 +268,6 @@ abstract final class SessionPeerSettingsRegistry {
     physicalKeyboardFamily,
     codecPreference,
     videoProfile,
-    textGrayscale,
-    textBitrateKbps,
-    textDisableAudio,
     captureBackend,
     qualityMonitorPosition,
     qualityMonitorDetails,

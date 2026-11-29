@@ -93,11 +93,9 @@ const SERVER_VIDEO_LATEST_KEY_FALLBACK: u64 = 1 << 63;
 const QUIC_COVERING_KEYFRAME_MAX_AGE_US: u64 = 250_000;
 const SERVER_CLOSE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
 const MOVIE_MODE_HOST_CAPABLE: bool = true;
-const TEXT_MODE_HOST_CAPABLE: bool = true;
 
 fn supported_encoding_with_movie_mode(mut encoding: SupportedEncoding) -> SupportedEncoding {
     encoding.movie_mode = MOVIE_MODE_HOST_CAPABLE;
-    encoding.text_mode = TEXT_MODE_HOST_CAPABLE;
     encoding
 }
 
@@ -3182,10 +3180,7 @@ impl Connection {
                                         .to_owned(),
                                     effective_video_profile: conn
                                         .effective_movie_mode
-                                        .effective_profile_label(
-                                            conn.requested_video_profile,
-                                            scrap::codec::Encoder::text_profile_active(),
-                                        )
+                                        .profile_label()
                                         .to_owned(),
                                     target_fps,
                                     pacing_fps,
@@ -6019,7 +6014,7 @@ impl Connection {
             .video_feedback_capable
             .load(std::sync::atomic::Ordering::Relaxed);
         self.effective_movie_mode = match self.requested_video_profile {
-            VideoProfile::Standard | VideoProfile::Text => EffectiveMovieMode::Off,
+            VideoProfile::Standard => EffectiveMovieMode::Off,
             VideoProfile::Movie if scrap::codec::host_resource_mode()
                 != hbb_common::resource_policy::ResourceMode::Normal => EffectiveMovieMode::ResourceLimited,
             VideoProfile::Movie if !MOVIE_MODE_HOST_CAPABLE => EffectiveMovieMode::UnsupportedPeer,
@@ -8442,12 +8437,6 @@ impl Connection {
                     .lock()
                     .unwrap()
                     .user_video_profile(self.inner.id(), profile);
-                // The Text profile picks the codec (software AV1) for all connections.
-                scrap::codec::Encoder::set_text_profile(
-                    self.inner.id(),
-                    profile == VideoProfile::Text,
-                );
-                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
                 self.refresh_effective_movie_mode();
                 log::info!(
                     "#{} video profile update: requested={}, effective={}, fallback={}",
@@ -8458,26 +8447,6 @@ impl Connection {
                 );
                 self.refresh_video_display(None);
             }
-        }
-        let text_grayscale = o
-            .text_grayscale
-            .enum_value()
-            .ok()
-            .filter(|value| *value != BoolOption::NotSet)
-            .map(|value| value == BoolOption::Yes);
-        let text_bitrate_kbps = (o.text_bitrate_kbps != 0).then_some(o.text_bitrate_kbps);
-        if text_grayscale.is_some() || text_bitrate_kbps.is_some() {
-            log::info!(
-                "#{} text profile options: grayscale={:?}, bitrate_kbps={:?}",
-                self.inner.id(),
-                text_grayscale,
-                text_bitrate_kbps
-            );
-            video_service::VIDEO_QOS.lock().unwrap().user_text_options(
-                self.inner.id(),
-                text_grayscale,
-                text_bitrate_kbps,
-            );
         }
         if let Ok(q) = o.lock_after_session_end.enum_value() {
             if q != BoolOption::NotSet {

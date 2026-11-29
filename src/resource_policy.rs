@@ -16,14 +16,6 @@ pub(crate) struct ViewerResources {
     /// Normal so an older host cannot leave a stale runtime restriction behind.
     pub actual_host_mode: ResourceMode,
     pub suspended: bool,
-    /// Sound is suspended: see `should_suspend_audio`.
-    pub audio_suspended: bool,
-    /// The application itself is off screen: a phone app in the background. Nothing can be
-    /// drawn then, in any resource mode, and the session is not to play sound either. Unlike
-    /// a hidden desktop window, which keeps its video in the Normal mode for an instant
-    /// return, the picture here would only be decoded and thrown away, and the session is
-    /// closed after its background time anyway.
-    app_hidden: bool,
 }
 
 impl ViewerResources {
@@ -41,15 +33,6 @@ impl ViewerResources {
         }
     }
 
-    /// Returns whether it changed.
-    pub fn set_app_hidden(&mut self, hidden: bool) -> bool {
-        if self.app_hidden == hidden {
-            return false;
-        }
-        self.app_hidden = hidden;
-        true
-    }
-
     pub fn set_actual_host_mode(&mut self, mode: ResourceMode) -> bool {
         if self.actual_host_mode == mode {
             return false;
@@ -62,7 +45,6 @@ impl ViewerResources {
         self.local_mode = ResourceMode::Normal;
         self.actual_host_mode = ResourceMode::Normal;
         self.suspended = false;
-        self.audio_suspended = false;
     }
 
     pub fn has_visible_view(&self) -> bool {
@@ -76,14 +58,7 @@ impl ViewerResources {
     }
 
     pub fn should_suspend(&self, mode: ResourceMode, recording: bool) -> bool {
-        !recording
-            && (self.app_hidden || (mode != ResourceMode::Normal && !self.has_visible_view()))
-    }
-
-    /// Sound stops only with the whole application, not with a window: a hidden desktop
-    /// window keeps playing.
-    pub fn should_suspend_audio(&self, recording: bool) -> bool {
-        !recording && self.app_hidden
+        mode != ResourceMode::Normal && !recording && !self.has_visible_view()
     }
 }
 
@@ -151,46 +126,6 @@ mod tests {
         assert!(!state.should_suspend(ResourceMode::LowPower, false));
         state.update_view("tab-a".into(), None);
         assert!(!state.should_suspend(ResourceMode::LowPower, false));
-    }
-
-    /// A phone app in the background: video is suspended in every mode, also in Normal,
-    /// where a hidden desktop window keeps it. A recording still needs the frames.
-    #[test]
-    fn a_hidden_application_suspends_video_in_every_mode() {
-        let mut state = ViewerResources::default();
-        assert!(!state.should_suspend(ResourceMode::Normal, false));
-        assert!(!state.should_suspend_audio(false));
-        assert!(state.set_app_hidden(true));
-        assert!(!state.set_app_hidden(true));
-        for mode in [
-            ResourceMode::Normal,
-            ResourceMode::LowPower,
-            ResourceMode::MinimizeGpu,
-        ] {
-            assert!(state.should_suspend(mode, false), "{mode:?}");
-            assert!(
-                !state.should_suspend(mode, true),
-                "{mode:?} while recording"
-            );
-        }
-        assert!(state.should_suspend_audio(false));
-        assert!(!state.should_suspend_audio(true));
-        // A reconnect in the background does not bring video or sound back.
-        state.reset_runtime();
-        assert!(state.should_suspend(ResourceMode::Normal, false));
-        assert!(state.should_suspend_audio(false));
-        assert!(state.set_app_hidden(false));
-        assert!(!state.should_suspend(ResourceMode::Normal, false));
-        assert!(!state.should_suspend_audio(false));
-    }
-
-    /// A hidden desktop window stops its video in the saving modes, but keeps its sound.
-    #[test]
-    fn a_hidden_window_keeps_its_sound() {
-        let mut state = ViewerResources::default();
-        state.update_view("window".into(), Some(false));
-        assert!(state.should_suspend(ResourceMode::LowPower, false));
-        assert!(!state.should_suspend_audio(false));
     }
 
     #[test]
