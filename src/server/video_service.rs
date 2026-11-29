@@ -294,16 +294,15 @@ impl HqReferenceRefreshPolicy {
     }
 }
 
-/// How long the screen stays still before the Text profile sends it once more at a higher
+/// How long the screen stays still before the Text profile sends it once more at its best
 /// quality.
 const TEXT_REFINE_IDLE: Duration = Duration::from_millis(500);
-/// The quality ratio of that frame (libaom quantizers 10-30 against about 21-42 at the
-/// default target).
-const TEXT_REFINE_RATIO: f32 = 1.5;
 
-/// The Text profile codes text at a low bitrate while it changes. Once the screen has been
-/// still for a moment, the last frame is encoded once more at a higher quality: the text that
-/// stays becomes sharp, and the encoder keeps that quality for the parts that do not change.
+/// The Text profile lets the quality drop while much of the screen changes (the encoder goes
+/// up to the upper quantizer of the bitrate target). Once the screen has been still for a
+/// moment, the last frame is encoded once more with the quantizer held at the lower one: the
+/// parts coded coarsely become sharp, and the parts that already are cost almost nothing (a
+/// few hundred bytes after typing, tens of kilobytes after a change of the whole page).
 #[derive(Debug, Default)]
 struct TextIdleRefinement {
     last_frame_at: Option<Instant>,
@@ -4927,14 +4926,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                     }
                 }
                 // `yuv` holds the last frame, grayscale already applied.
-                if !yuv.is_empty() && text_refinement.due(qos_update.text_profile, now) {
+                if !yuv.is_empty()
+                    && text_refinement.due(qos_update.text_profile, now)
+                    && encoder.hold_best_quality(quality).unwrap_or(false)
+                {
                     log::debug!(
-                        "text profile: refining the still screen, service={}, ratio {:.3} -> {:.3}",
+                        "text profile: refining the still screen, service={}, ratio={:.3}",
                         sp.name(),
-                        quality,
-                        TEXT_REFINE_RATIO
+                        quality
                     );
-                    allow_err!(encoder.set_quality(TEXT_REFINE_RATIO));
                     let encode_pipeline_started = Instant::now();
                     let refined = handle_one_frame(
                         display_idx,

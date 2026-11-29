@@ -438,6 +438,13 @@ pub trait EncoderApi {
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
+    /// Holds the quantizer at the best value `ratio` allows, for the frames that follow, until
+    /// `set_quality`. A still picture encoded again is brought up to that quality; the parts
+    /// that already have it cost almost nothing. `false`: the encoder cannot, nothing changed.
+    fn hold_best_quality(&mut self, _ratio: f32) -> ResultType<bool> {
+        Ok(false)
+    }
+
     fn request_keyframe(&mut self) -> bool {
         false
     }
