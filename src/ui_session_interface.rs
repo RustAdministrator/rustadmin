@@ -2818,6 +2818,14 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         *self.last_audit_note.lock().unwrap() = String::new();
         // Save recent peers, then push event to flutter. So flutter can refresh peer page.
         self.lc.write().unwrap().handle_peer_info(&pi);
+        let standard = self
+            .lc
+            .write()
+            .unwrap()
+            .standard_for_host_without_text_profile();
+        if let Some(msg) = standard {
+            self.send(Data::Message(msg));
+        }
         self.set_peer_info(&pi);
         if self.is_file_transfer() {
             self.close_success();

@@ -4588,11 +4588,14 @@ impl LoginConfigHandler {
                 option.custom_fps = TEXT_MAX_FPS as i32;
                 option.text_grayscale = bool_option(grayscale);
                 option.text_bitrate_kbps = bitrate_kbps;
+                // The cap of the viewer's frame rate control too.
+                *self.custom_fps.lock().unwrap() = Some(TEXT_MAX_FPS as usize);
             }
             // Leaving the Text profile: the host would otherwise keep its 10 frames a second.
             // Standard gets the frame rate it gets at login.
             VideoProfile::Standard if previous == VideoProfile::Text => {
                 option.custom_fps = self.standard_custom_fps();
+                *self.custom_fps.lock().unwrap() = Some(option.custom_fps.unsigned_abs() as usize);
             }
             VideoProfile::Standard => {}
         }
@@ -4619,6 +4622,21 @@ impl LoginConfigHandler {
             }
         );
         msg_out
+    }
+
+    /// The Text profile was chosen for this peer, but its host does not have it (it was
+    /// downgraded): it took the profile as Standard at login but kept its 10 frames a second.
+    /// Returns Standard with its frame rate to send; the stored choice stays.
+    pub fn standard_for_host_without_text_profile(&mut self) -> Option<Message> {
+        let profile = VideoProfile::from_config(&self.get_option(keys::OPTION_VIDEO_PROFILE));
+        if profile != VideoProfile::Text || self.supported_encoding.text_mode {
+            return None;
+        }
+        log::info!(
+            "video profile: id={}, the host has no Text profile, Standard is used",
+            self.id
+        );
+        Some(self.set_video_profile(VideoProfile::Standard.config_value().to_owned(), false))
     }
 
     /// The Text profile's options from the peer config: grayscale, and the bitrate target.
@@ -7751,6 +7769,44 @@ mod audio_playback_tests {
         lc.config.view_only.v = false;
         lc.config.disable_clipboard.v = true;
         assert!(!lc.remote_clipboard_apply_allowed());
+    }
+
+    #[test]
+    fn the_text_profile_sends_its_options_and_falls_back_on_an_old_host() {
+        fn option(msg: &Message) -> OptionMessage {
+            msg.misc().option().clone()
+        }
+        let mut lc = LoginConfigHandler::default();
+        let text = option(&lc.set_video_profile("text".to_owned(), false));
+        assert_eq!(
+            text.video_profile.enum_value(),
+            Ok(option_message::VideoProfile::VideoProfileText)
+        );
+        assert_eq!(text.custom_fps, TEXT_MAX_FPS as i32);
+        assert_eq!(text.text_bitrate_kbps, 1000);
+        assert_eq!(text.text_grayscale.enum_value(), Ok(BoolOption::No));
+        assert_eq!(*lc.custom_fps.lock().unwrap(), Some(TEXT_MAX_FPS as usize));
+
+        // The choice is stored for this peer; a host that has the profile keeps it.
+        lc.config
+            .options
+            .insert(keys::OPTION_VIDEO_PROFILE.to_owned(), "text".to_owned());
+        lc.supported_encoding.text_mode = true;
+        assert!(lc.standard_for_host_without_text_profile().is_none());
+
+        // A host without it gets Standard and Standard's frame rate, not 10.
+        lc.supported_encoding.text_mode = false;
+        let standard = option(&lc.standard_for_host_without_text_profile().unwrap());
+        assert_eq!(
+            standard.video_profile.enum_value(),
+            Ok(option_message::VideoProfile::VideoProfileStandard)
+        );
+        assert_eq!(standard.custom_fps, DEFAULT_CUSTOM_FPS);
+        assert_eq!(
+            *lc.custom_fps.lock().unwrap(),
+            Some(DEFAULT_CUSTOM_FPS as usize)
+        );
+        assert_eq!(lc.get_option(keys::OPTION_VIDEO_PROFILE), "text");
     }
 
     #[test]
