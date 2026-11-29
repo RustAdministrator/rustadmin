@@ -27,6 +27,7 @@ import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:flutter_hbb/models/hidden_frames.dart';
 import 'package:flutter_hbb/models/native_rgba.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/plugin/manager.dart';
@@ -2599,12 +2600,22 @@ class ImageModel with ChangeNotifier {
     _disposeAfterFrame(previous);
   }
 
-  void _disposeAfterFrame(ui.Image? image) {
-    if (image != null) {
-      SchedulerBinding.instance.addPostFrameCallback(
-        (_) => image.dispose(),
-      );
-      SchedulerBinding.instance.ensureVisualUpdate();
+  // Images the view no longer draws. Disposed after the next frame, or at once while the
+  // application is hidden and draws none: they used to wait for a frame that never came.
+  final RetiredImages _retiredImages = RetiredImages();
+  late final HiddenFrameSkips _hiddenFrames =
+      HiddenFrameSkips(_refreshAfterHidden);
+
+  void _disposeAfterFrame(ui.Image? image) => _retiredImages.retire(image);
+
+  // The frames that came while the application was hidden were not decoded, so the picture
+  // is behind: ask the host for the current one.
+  void _refreshAfterHidden(Set<int> displays) {
+    if (parent.target == null) return;
+    logUiEvent(
+        'viewer frames were skipped while the application was hidden; refreshing displays=$displays');
+    for (final display in displays) {
+      unawaited(bind.sessionRefresh(sessionId: sessionId, display: display));
     }
   }
 
@@ -2648,6 +2659,9 @@ class ImageModel with ChangeNotifier {
     if (selection != kAllDisplayValue && selection != display) return;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
     if (rect == null || rect.width <= 0 || rect.height <= 0) return;
+    // Hidden or paused, the application draws nothing: an image made now would only hold
+    // its texture.
+    if (_hiddenFrames.shouldSkip(display)) return;
     final image = await img.decodeImageFromPixels(
       rgba,
       rect.width.toInt(),
@@ -4765,6 +4779,9 @@ class CursorModel with ChangeNotifier {
     notifyListeners();
   }
 
+  // Cursor images are small; all of one session wait together for the next frame.
+  final RetiredImages _retiredImages = RetiredImages(limit: 256);
+
   disposeImages() {
     _imageEpoch++;
     final images = _images.values.map((v) => v.item1).toList();
@@ -4773,11 +4790,7 @@ class CursorModel with ChangeNotifier {
     _cache = null;
     _cacheMap.clear();
     notifyListeners();
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      for (final image in images) {
-        image.dispose();
-      }
-    });
+    _retiredImages.retireAll(images);
   }
 
   Future<void> updateCursorShape(CursorShapeSessionEvent event) async {
@@ -4804,9 +4817,7 @@ class CursorModel with ChangeNotifier {
     // Update last cursor data.
     // Do not use the previous `image` and `id`, because `_id` may be changed.
     _updateCurData();
-    if (previous != null) {
-      SchedulerBinding.instance.addPostFrameCallback((_) => previous.dispose());
-    }
+    _retiredImages.retire(previous);
   }
 
   void _updateCache(

@@ -799,6 +799,14 @@ pub fn session_get_resource_mode(session_id: SessionID, remote: bool) -> SyncRet
         .unwrap_or_else(|| "normal".to_owned()))
 }
 
+/// The application is off screen (`hidden`) or back. Off screen the video and the sound of
+/// the session are suspended; the video resumes with a refresh.
+pub fn session_set_app_hidden(session_id: SessionID, hidden: bool) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.update_app_hidden(hidden);
+    }
+}
+
 pub fn session_update_video_visibility(
     session_id: SessionID, owner: String, visible: Option<bool>,
 ) {

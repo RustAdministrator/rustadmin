@@ -861,6 +861,23 @@ Future<bool> sessionHostHasTextProfile(SessionID sessionId) async {
   }
 }
 
+/// Whether the application is off screen in [state]: Flutter draws no frames then.
+bool appLifecycleIsHidden(AppLifecycleState state) =>
+    state != AppLifecycleState.resumed && state != AppLifecycleState.inactive;
+
+/// Tells a session of a mobile viewer whether the application is on screen. Off screen its
+/// video and sound are suspended: the host stops sending them, nothing is decoded and
+/// nothing is played. Back on screen they resume, the video with a fresh frame.
+void sessionReportAppLifecycle(SessionID sessionId, AppLifecycleState state) {
+  final hidden = appLifecycleIsHidden(state);
+  logUiEvent('viewer application lifecycle: state=${state.name}, hidden=$hidden');
+  try {
+    bind.sessionSetAppHidden(sessionId: sessionId, hidden: hidden);
+  } catch (error) {
+    debugPrint('Failed to report the application lifecycle: $error');
+  }
+}
+
 class PreAuthRemoteDesktopManager {
   PreAuthRemoteDesktopManager._();
 
