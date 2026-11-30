@@ -646,7 +646,6 @@ void showOptions(
       await toolbarViewStyle(context, id, gFFI);
   List<TRadioMenu<String>> imageQualityRadios =
       await toolbarImageQuality(context, id, gFFI, openCustomDialog: false);
-  List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
   List<TRadioMenu<String>> captureBackendRadios =
       await toolbarCaptureBackend(gFFI);
   List<TRadioMenu<String>> qualityMonitorRadios =
@@ -664,7 +663,6 @@ void showOptions(
     var imageQuality =
         (imageQualityRadios.isNotEmpty ? imageQualityRadios[0].groupValue : '')
             .obs;
-    var codec = (codecRadios.isNotEmpty ? codecRadios[0].groupValue : '').obs;
     var captureBackend = (captureBackendRadios.isNotEmpty
             ? captureBackendRadios[0].groupValue
             : '')
@@ -726,19 +724,26 @@ void showOptions(
             )
           : const SizedBox.shrink()),
       const Divider(color: MyTheme.border),
-      if (codecRadios.isNotEmpty) radioSectionTitle('Codec'),
-      for (var e in codecRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            codec.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null && e.enabled) codec.value = v;
-                  }
-                : null)),
-      if (codecRadios.isNotEmpty) const Divider(color: MyTheme.border),
+      SessionDecoderMenuBuilder(
+        key: ValueKey('codec-capabilities-${gFFI.sessionId}'),
+        id: id,
+        ffi: gFFI,
+        builder: (context, codecRadios) {
+          if (codecRadios.isEmpty) return const SizedBox.shrink();
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              radioSectionTitle('Codec'),
+              DecoderRadioList(
+                radios: codecRadios,
+                controlAffinity: ListTileControlAffinity.trailing,
+                contentPadding: null,
+              ),
+              const Divider(color: MyTheme.border),
+            ],
+          );
+        },
+      ),
       if (captureBackendRadios.isNotEmpty)
         Align(
           alignment: Alignment.centerLeft,

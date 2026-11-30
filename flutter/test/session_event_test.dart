@@ -19,6 +19,80 @@ void main() {
     expect(ready.streamType, 'QUIC/UDP');
   });
 
+  test('decodes codec capability refresh events', () {
+    final event = decodeTypedSessionEvent({
+      'name': 'update_codec_capabilities',
+    });
+    expect(
+      (event as SessionSignalEvent).signal,
+      SessionSignal.codecCapabilitiesChanged,
+    );
+  });
+
+  test('decodes shared viewer snapshots from JSON data', () {
+    final event = decodeTypedSessionEvent({
+      'name': 'shared_viewers',
+      'data': jsonEncode({
+        'self_id': 12,
+        'can_disconnect': true,
+        'viewers': [
+          {'id': 12, 'name': 'Home PC'},
+          {'id': 17, 'name': 'MacBook'},
+        ],
+      }),
+    });
+
+    expect(event, isA<SharedViewersSessionEvent>());
+    final snapshot = event! as SharedViewersSessionEvent;
+    expect(snapshot.selfId, 12);
+    expect(snapshot.canDisconnect, isTrue);
+    expect(snapshot.viewers.map((viewer) => viewer.name), [
+      'Home PC',
+      'MacBook',
+    ]);
+  });
+
+  test('accepts an empty shared viewer snapshot', () {
+    final event = decodeTypedSessionEvent({
+      'name': 'shared_viewers',
+      'data': jsonEncode({
+        'self_id': 12,
+        'can_disconnect': false,
+        'viewers': [],
+      }),
+    });
+
+    expect(event, isA<SharedViewersSessionEvent>());
+    expect((event! as SharedViewersSessionEvent).viewers, isEmpty);
+  });
+
+  test('rejects malformed shared viewer members and duplicate ids', () {
+    final invalidMember = decodeTypedSessionEvent({
+      'name': 'shared_viewers',
+      'data': jsonEncode({
+        'self_id': 12,
+        'can_disconnect': true,
+        'viewers': [
+          {'id': 12, 'name': ''},
+        ],
+      }),
+    });
+    final duplicateId = decodeTypedSessionEvent({
+      'name': 'shared_viewers',
+      'data': jsonEncode({
+        'self_id': 12,
+        'can_disconnect': true,
+        'viewers': [
+          {'id': 12, 'name': 'Home PC'},
+          {'id': 12, 'name': 'MacBook'},
+        ],
+      }),
+    });
+
+    expect(invalidMember, isA<InvalidSessionEvent>());
+    expect(duplicateId, isA<InvalidSessionEvent>());
+  });
+
   test('decodes a permission snapshot without dynamic values', () {
     final event = decodeTypedSessionEvent({
       'name': 'permission',

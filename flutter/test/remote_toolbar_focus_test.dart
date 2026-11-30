@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -18,6 +21,7 @@ import 'package:provider/provider.dart';
 class _TestRustadminImpl implements Rustadmin {
   int initInputSourceCalls = 0;
   String toolbarDragX = '';
+  String toolbarDragY = '';
   String toolbarOrientation = '';
   bool qualityMonitorVisible = false;
   bool showMonitorsToolbar = false;
@@ -30,6 +34,11 @@ class _TestRustadminImpl implements Rustadmin {
   final resourceModeWrites =
       <({SessionID sessionId, String mode, bool remote})>[];
   bool failResourceModeWrites = false;
+  final codecPreferenceWrites = <String>[];
+  int codecPreferenceChanges = 0;
+  final sharedViewerCommands = <int>[];
+  String alternativeCodecs = '{}';
+  Completer<String>? alternativeCodecsResponse;
 
   @override
   dynamic noSuchMethod(Invocation invocation) {
@@ -93,6 +102,9 @@ class _TestRustadminImpl implements Rustadmin {
       if (option == 'remote-menubar-orientation') {
         return Future<String?>.value(toolbarOrientation);
       }
+      if (option == 'remote-menubar-drag-y') {
+        return Future<String?>.value(toolbarDragY);
+      }
       return Future<String?>.value('');
     }
     if (name == #sessionGetViewStyle ||
@@ -104,19 +116,33 @@ class _TestRustadminImpl implements Rustadmin {
     if (name == #sessionGetPeerOption) {
       return Future<String>.value('');
     }
+    if (name == #sessionPeerOption) {
+      codecPreferenceWrites.add(invocation.namedArguments[#value] as String);
+      return Future<void>.value();
+    }
+    if (name == #sessionChangePreferCodec) {
+      codecPreferenceChanges += 1;
+      return Future<void>.value();
+    }
     if (name == #sessionIsKeyboardModeSupported) {
       return invocation.namedArguments[#mode] == kKeyLegacyMode;
     }
     if (name == #sessionAlternativeCodecs) {
-      return Future<String>.value('{}');
+      final response = alternativeCodecsResponse;
+      return response?.future ?? Future<String>.value(alternativeCodecs);
     }
     if (name == #sessionGetToggleOption) {
       final option = invocation.namedArguments[#arg];
       return Future<bool?>.value(
           option == 'show-quality-monitor' && qualityMonitorVisible);
     }
+    if (name == #sessionDisconnectSharedViewer) {
+      sharedViewerCommands.add(invocation.namedArguments[#viewerId] as int);
+      return Future<void>.value();
+    }
     if (name == #sessionToggleOption) {
-      if (invocation.namedArguments[#value] == 'show-quality-monitor') {
+      final value = invocation.namedArguments[#value] as String?;
+      if (value == 'show-quality-monitor') {
         qualityMonitorVisible = !qualityMonitorVisible;
       }
       return Future<void>.value();
@@ -143,37 +169,42 @@ class _TestRustadminImpl implements Rustadmin {
 Widget _resourceToolbar(
   FFI ffi, {
   required bool vertical,
+  bool pinned = false,
   ValueChanged<bool>? onMenuFocusChanged,
-}) => MaterialApp(
-  theme: MyTheme.lightTheme,
-  home: Scaffold(
-    body: MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: ffi.ffiModel),
-        ChangeNotifierProvider.value(value: ffi.imageModel),
-        ChangeNotifierProvider.value(value: ffi.cursorModel),
-        ChangeNotifierProvider.value(value: ffi.canvasModel),
-        ChangeNotifierProvider.value(value: ffi.recordingModel),
-      ],
-      child: RemoteToolbar(
-        id: ffi.id,
-        ffi: ffi,
-        state: ToolbarState()
-          ..initialized.value = true
-          ..vertical.value = vertical,
-        onEnterOrLeaveImageSetter: (_, __) {},
-        onEnterOrLeaveImageCleaner: (_) {},
-        onImagePointerStateSetter: (_, __) {},
-        onImagePointerStateCleaner: (_) {},
-        onWindowPointerStateSetter: (_, __) {},
-        onWindowPointerStateCleaner: (_) {},
-        onMenuFocusChanged: onMenuFocusChanged ?? (_) {},
-        onCloseConnection: () {},
-        setRemoteState: (_) {},
+}) {
+  final state = ToolbarState()
+    ..initialized.value = true
+    ..vertical.value = vertical;
+  if (pinned) unawaited(state.setPin(true));
+  return MaterialApp(
+    theme: MyTheme.lightTheme,
+    home: Scaffold(
+      body: MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: ffi.ffiModel),
+          ChangeNotifierProvider.value(value: ffi.imageModel),
+          ChangeNotifierProvider.value(value: ffi.cursorModel),
+          ChangeNotifierProvider.value(value: ffi.canvasModel),
+          ChangeNotifierProvider.value(value: ffi.recordingModel),
+        ],
+        child: RemoteToolbar(
+          id: ffi.id,
+          ffi: ffi,
+          state: state,
+          onEnterOrLeaveImageSetter: (_, __) {},
+          onEnterOrLeaveImageCleaner: (_) {},
+          onImagePointerStateSetter: (_, __) {},
+          onImagePointerStateCleaner: (_) {},
+          onWindowPointerStateSetter: (_, __) {},
+          onWindowPointerStateCleaner: (_) {},
+          onMenuFocusChanged: onMenuFocusChanged ?? (_) {},
+          onCloseConnection: () {},
+          setRemoteState: (_) {},
+        ),
       ),
     ),
-  ),
-);
+  );
+}
 
 void main() {
   late _TestRustadminImpl testImpl;
@@ -190,6 +221,11 @@ void main() {
     testImpl.resourceModeReads.clear();
     testImpl.resourceModeWrites.clear();
     testImpl.failResourceModeWrites = false;
+    testImpl.codecPreferenceWrites.clear();
+    testImpl.codecPreferenceChanges = 0;
+    testImpl.sharedViewerCommands.clear();
+    testImpl.alternativeCodecs = '{}';
+    testImpl.alternativeCodecsResponse = null;
   });
 
   test('shared remote page initializes the native input source', () {
@@ -432,6 +468,246 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+
+  testWidgets(
+    'shared viewer menu marks self and dispatches the selected viewer',
+    (tester) async {
+      const peerId = 'toolbar-shared-viewers-peer';
+      initSharedStates(peerId);
+      addTearDown(() => removeSharedStates(peerId));
+      testImpl.toolbarDragY = '0.5';
+      addTearDown(() => testImpl.toolbarDragY = '');
+      final ffi = FFI(null)..id = peerId;
+      addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+      await tester.pumpWidget(
+        _resourceToolbar(ffi, vertical: false, pinned: true),
+      );
+      await tester.pumpAndSettle();
+
+      final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+      await listener({
+        'name': 'shared_viewers',
+        'data': jsonEncode({
+          'self_id': 12,
+          'can_disconnect': true,
+          'viewers': [
+            {'id': 12, 'name': 'Home PC'},
+            {'id': 17, 'name': 'MacBook'},
+            {'id': 21, 'name': 'MacBook'},
+          ],
+        }),
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.byTooltip('Connected viewers'), findsOneWidget);
+      await tester.tap(find.byTooltip('Connected viewers'));
+      await tester.pumpAndSettle();
+      expect(find.text('Connected viewers (3)'), findsOneWidget);
+      expect(find.text('This connection'), findsOneWidget);
+      expect(find.text('MacBook (#17)'), findsOneWidget);
+      expect(find.text('MacBook (#21)'), findsOneWidget);
+
+      await tester.tap(find.text('MacBook (#17)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Disconnect Other'), findsOneWidget);
+      await tester.tap(find.text('Disconnect Other'));
+      await tester.pumpAndSettle();
+      expect(testImpl.sharedViewerCommands, [17]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'shared viewer menu rechecks authorization and liveness before disconnect',
+    (tester) async {
+      const peerId = 'toolbar-shared-viewers-stale-peer';
+      initSharedStates(peerId);
+      addTearDown(() => removeSharedStates(peerId));
+      testImpl.toolbarDragY = '0.5';
+      addTearDown(() => testImpl.toolbarDragY = '');
+      final ffi = FFI(null)..id = peerId;
+      addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+      await tester.pumpWidget(
+        _resourceToolbar(ffi, vertical: false, pinned: true),
+      );
+      await tester.pumpAndSettle();
+
+      final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+      Future<void> applySnapshot({
+        required bool canDisconnect,
+        required List<Map<String, Object>> viewers,
+      }) async {
+        await listener({
+          'name': 'shared_viewers',
+          'data': jsonEncode({
+            'self_id': 12,
+            'can_disconnect': canDisconnect,
+            'viewers': viewers,
+          }),
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await applySnapshot(
+        canDisconnect: true,
+        viewers: [
+          {'id': 12, 'name': 'Home PC'},
+          {'id': 17, 'name': 'MacBook'},
+        ],
+      );
+      await tester.tap(find.byTooltip('Connected viewers'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('MacBook'));
+      await tester.pumpAndSettle();
+
+      // An open menu must not retain disconnect authority after a live update.
+      await applySnapshot(
+        canDisconnect: false,
+        viewers: [
+          {'id': 12, 'name': 'Home PC'},
+          {'id': 17, 'name': 'MacBook'},
+        ],
+      );
+      final action = find.text('Disconnect Other');
+      if (action.evaluate().isNotEmpty) {
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+      }
+      expect(testImpl.sharedViewerCommands, isEmpty);
+
+      await applySnapshot(canDisconnect: false, viewers: []);
+      expect(find.byTooltip('Connected viewers'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'shared viewer menu hides for one viewer, and non-admin cannot disconnect',
+    (tester) async {
+      const peerId = 'toolbar-shared-viewers-visibility-peer';
+      initSharedStates(peerId);
+      addTearDown(() => removeSharedStates(peerId));
+      testImpl.toolbarDragY = '0.5';
+      addTearDown(() => testImpl.toolbarDragY = '');
+      final ffi = FFI(null)..id = peerId;
+      addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+      await tester.pumpWidget(
+        _resourceToolbar(ffi, vertical: false, pinned: true),
+      );
+      await tester.pumpAndSettle();
+
+      final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+      await listener({
+        'name': 'shared_viewers',
+        'data': jsonEncode({
+          'self_id': 12,
+          'can_disconnect': false,
+          'viewers': [
+            {'id': 12, 'name': 'Home PC'},
+          ],
+        }),
+      });
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Connected viewers'), findsNothing);
+
+      await listener({
+        'name': 'shared_viewers',
+        'data': jsonEncode({
+          'self_id': 12,
+          'can_disconnect': false,
+          'viewers': [
+            {'id': 12, 'name': 'Home PC'},
+            {'id': 17, 'name': 'MacBook'},
+          ],
+        }),
+      });
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Connected viewers'));
+      await tester.pumpAndSettle();
+      expect(find.text('MacBook'), findsOneWidget);
+      expect(find.text('Disconnect Other'), findsNothing);
+      expect(testImpl.sharedViewerCommands, isEmpty);
+
+      // A reconnect/disconnect cleanup must remove the shared control too.
+      ffi.ffiModel.clear();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Connected viewers'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'open decoder menu refreshes host capabilities without reopening',
+    (tester) async {
+      const peerId = 'toolbar-codec-capabilities-peer';
+      const unavailableCodecs =
+          '{"vp8":true,"vp9":true,"av1":true,"av1Hw":true,"av1Sw":true,'
+          '"h264Sw":false,"h264Hw":false,"requestH264Hq":false,'
+          '"h265Sw":false,"h265Hw":false,"requestH265Hq":false}';
+      const availableCodecs =
+          '{"vp8":true,"vp9":true,"av1":true,"av1Hw":true,"av1Sw":true,'
+          '"h264Sw":false,"h264Hw":true,"requestH264Hq":true,'
+          '"h265Sw":false,"h265Hw":true,"requestH265Hq":true}';
+      initSharedStates(peerId);
+      addTearDown(() => removeSharedStates(peerId));
+      testImpl.alternativeCodecs = unavailableCodecs;
+      final ffi = FFI(null)..id = peerId;
+      addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+
+      await tester.pumpWidget(_resourceToolbar(ffi, vertical: false));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Display Settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Decoder'));
+      await tester.pumpAndSettle();
+
+      void expectDisabledCodec(String label) {
+        final labelFinder = find.text(label);
+        expect(labelFinder, findsOneWidget);
+        final labelText = tester.widget<Text>(labelFinder);
+        expect(
+          labelText.style?.color,
+          Theme.of(tester.element(labelFinder)).disabledColor,
+        );
+      }
+
+      expectDisabledCodec('H264');
+      expectDisabledCodec('H265');
+
+      final response = Completer<String>();
+      testImpl.alternativeCodecsResponse = response;
+      final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+      await listener({'name': 'update_codec_capabilities'});
+      await tester.pump();
+
+      // Keep the old choices visible while the capability request is pending.
+      expectDisabledCodec('H264');
+      expectDisabledCodec('H265');
+
+      testImpl.alternativeCodecs = availableCodecs;
+      response.complete(availableCodecs);
+      testImpl.alternativeCodecsResponse = null;
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<Text>(find.text('H264')).style?.color, isNull);
+      expect(tester.widget<Text>(find.text('H265')).style?.color, isNull);
+      await tester.tap(find.text('H264'));
+      await tester.pumpAndSettle();
+      expect(testImpl.codecPreferenceWrites, contains('h264'));
+      expect(testImpl.codecPreferenceChanges, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
 
   for (final inline in [false, true]) {
     for (final vertical in [false, true]) {

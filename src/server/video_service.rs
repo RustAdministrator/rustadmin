@@ -44,7 +44,7 @@ use crate::{
 use hbb_common::{
     anyhow::anyhow,
     config,
-    message_proto::option_message::CaptureBackend,
+    message_proto::{option_message::CaptureBackend, OptionMessage},
     resource_policy::ResourceMode,
     tokio::sync::{
         mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
@@ -550,7 +550,8 @@ lazy_static::lazy_static! {
     // Serialize aggregate snapshots with the codec-side update. The QoS lock
     // is released before the codec setter runs, but concurrent login/close
     // callbacks must not apply an older aggregate after a newer one.
-    static ref RESOURCE_MODE_REQUEST_UPDATE: Mutex<()> = Mutex::new(());
+    static ref SHARED_VIDEO_POLICY_UPDATE: Mutex<()> = Mutex::new(());
+    static ref LAST_REQUESTED_RESOURCE_MODE: Mutex<Option<ResourceMode>> = Mutex::new(None);
     static ref CAPTURE_BACKEND_PREFERENCE: Mutex<CaptureBackend> =
         Mutex::new(CaptureBackend::CaptureBackendAuto);
     pub static ref IS_UAC_RUNNING: Arc<Mutex<bool>> = Default::default();
@@ -608,7 +609,7 @@ pub fn notify_video_frame_fetched_by_conn_id(conn_id: i32, frame_tm: Option<Inst
     }
 }
 
-pub fn set_capture_backend_preference(backend: CaptureBackend) {
+fn set_capture_backend_preference(backend: CaptureBackend) -> bool {
     let normalized = match backend {
         CaptureBackend::CaptureBackendDxgi
         | CaptureBackend::CaptureBackendWgc
@@ -618,7 +619,7 @@ pub fn set_capture_backend_preference(backend: CaptureBackend) {
     };
     let mut preference = CAPTURE_BACKEND_PREFERENCE.lock().unwrap();
     if *preference == normalized {
-        return;
+        return false;
     }
     *preference = normalized;
     drop(preference);
@@ -629,114 +630,53 @@ pub fn set_capture_backend_preference(backend: CaptureBackend) {
         disable_user_capture_helper_retry("manual capture backend requested");
     }
     log::info!("capture backend preference set to {:?}", normalized);
-}
-
-/// What a viewer's capture-backend option means for the host-wide preference.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CaptureBackendAction {
-    /// Nothing to do: not set, or the default sent with every login.
-    Ignore,
-    /// The viewer went back to Auto after login: its earlier choice is dropped.
-    Withdraw,
-    /// An explicit backend: this viewer's choice.
-    Request(CaptureBackend),
-}
-
-pub(crate) fn capture_backend_action(
-    at_login: bool,
-    requested: CaptureBackend,
-) -> CaptureBackendAction {
-    match requested {
-        CaptureBackend::CaptureBackendNotSet => CaptureBackendAction::Ignore,
-        // Every login carries Auto when the user never chose: that must not
-        // undo what another viewer asked for.
-        CaptureBackend::CaptureBackendAuto if at_login => CaptureBackendAction::Ignore,
-        CaptureBackend::CaptureBackendAuto => CaptureBackendAction::Withdraw,
-        explicit => CaptureBackendAction::Request(explicit),
-    }
-}
-
-/// The preference in force for the live requests: the most recent explicit
-/// one, Auto when there is none.
-pub(crate) fn effective_capture_backend(requests: &[(i32, u64, CaptureBackend)]) -> CaptureBackend {
-    requests
-        .iter()
-        .max_by_key(|(_, seq, _)| *seq)
-        .map(|(_, _, backend)| *backend)
-        .unwrap_or(CaptureBackend::CaptureBackendAuto)
-}
-
-lazy_static::lazy_static! {
-    /// (connection id, sequence, explicit backend) of the viewers that asked.
-    static ref CAPTURE_BACKEND_REQUESTS: Mutex<(u64, Vec<(i32, u64, CaptureBackend)>)> =
-        Mutex::new((0, Vec::new()));
-}
-
-/// Applies one viewer's request. Returns whether the host-wide preference
-/// changed (and with it, whether the video services must be restarted).
-pub(crate) fn apply_capture_backend_action(conn_id: i32, action: CaptureBackendAction) -> bool {
-    let mut state = CAPTURE_BACKEND_REQUESTS.lock().unwrap();
-    let before = effective_capture_backend(&state.1);
-    match action {
-        CaptureBackendAction::Ignore => return false,
-        CaptureBackendAction::Withdraw => state.1.retain(|(id, _, _)| *id != conn_id),
-        CaptureBackendAction::Request(backend) => {
-            state.0 += 1;
-            let seq = state.0;
-            state.1.retain(|(id, _, _)| *id != conn_id);
-            state.1.push((conn_id, seq, backend));
-        }
-    }
-    let after = effective_capture_backend(&state.1);
-    drop(state);
-    if before == after {
-        return false;
-    }
-    set_capture_backend_preference(after);
     true
 }
 
-/// A closing connection no longer has a say.
-pub(crate) fn withdraw_capture_backend_request(conn_id: i32) -> bool {
-    apply_capture_backend_action(conn_id, CaptureBackendAction::Withdraw)
-}
-
-fn apply_resource_mode_request(requested: Option<ResourceMode>) -> bool {
-    let Some(requested) = requested else {
-        return false;
-    };
+fn apply_resource_mode_request(requested: ResourceMode) -> bool {
+    {
+        let mut last_requested = LAST_REQUESTED_RESOURCE_MODE.lock().unwrap();
+        if *last_requested == Some(requested) {
+            return false;
+        }
+        *last_requested = Some(requested);
+    }
     let previous = scrap::codec::host_resource_mode();
-    // The codec worker owns the host setting and combines this request with
-    // the persisted local host policy. Keep this call outside VIDEO_QOS so a
-    // codec-side config read cannot be made while the QoS lock is held.
+    // Codec selection also reads the persisted host resource policy.
     Encoder::set_resource_mode(requested);
     previous != scrap::codec::host_resource_mode()
 }
 
-/// Apply one viewer's host resource-mode request.
-///
-/// Returns whether the effective host mode changed after the codec worker
-/// combined the strongest live request with the local host configuration.
-pub fn set_resource_mode_request(conn_id: i32, mode: ResourceMode) -> bool {
-    let _update_guard = RESOURCE_MODE_REQUEST_UPDATE.lock().unwrap();
-    let requested = {
-        let mut video_qos = VIDEO_QOS.lock().unwrap();
-        video_qos.set_resource_mode_request(conn_id, mode)
-    };
-    apply_resource_mode_request(requested)
+/// An explicit desktop request promotes the viewer's whole retained profile.
+pub(crate) fn apply_shared_video_options(conn_id: i32, options: &OptionMessage) -> bool {
+    update_shared_video_policy(|qos| qos.apply_shared_request(conn_id, options))
 }
 
-/// Remove one viewer's host resource-mode request.
-///
-/// Other live viewers' requests remain in force. Returns whether the
-/// effective host mode changed after withdrawal.
-pub fn clear_resource_mode_request(conn_id: i32) -> bool {
-    let _update_guard = RESOURCE_MODE_REQUEST_UPDATE.lock().unwrap();
-    let requested = {
+pub(crate) fn remove_shared_video_options(conn_id: i32) -> bool {
+    update_shared_video_policy(|qos| qos.on_connection_close(conn_id))
+}
+
+// Keep resource mode, capture and codec selection in the same order across
+// concurrent joins, settings changes and disconnects. Release VIDEO_QOS
+// before probing encoders so capture threads can keep reading their targets.
+fn update_shared_video_policy(update: impl FnOnce(&mut VideoQoS)) -> bool {
+    let _update_guard = SHARED_VIDEO_POLICY_UPDATE.lock().unwrap();
+    let (requested_resource_mode, requested_capture_backend, active_viewer_id) = {
         let mut video_qos = VIDEO_QOS.lock().unwrap();
-        video_qos.clear_resource_mode_request(conn_id)
+        update(&mut video_qos);
+        (
+            video_qos.resource_mode(),
+            video_qos.shared_policy_capture_backend(),
+            video_qos.shared_policy_viewer_id(),
+        )
     };
-    apply_resource_mode_request(requested)
+    let resource_mode_changed = apply_resource_mode_request(requested_resource_mode);
+    if resource_mode_changed {
+        VIDEO_QOS.lock().unwrap().refresh_shared_policy();
+    }
+    let capture_backend_changed = set_capture_backend_preference(requested_capture_backend);
+    Encoder::set_shared_policy_viewer(active_viewer_id);
+    resource_mode_changed || capture_backend_changed
 }
 
 #[cfg(windows)]
@@ -2327,65 +2267,6 @@ mod tests {
                 WindowsCaptureRoute::Manual(backend)
             );
         }
-    }
-
-    #[test]
-    fn capture_backend_requests_follow_the_most_recent_explicit_choice() {
-        use super::{capture_backend_action, effective_capture_backend, CaptureBackendAction::*};
-        use CaptureBackend::*;
-        // Login: Auto and NotSet change nothing.
-        assert_eq!(capture_backend_action(true, CaptureBackendAuto), Ignore);
-        assert_eq!(capture_backend_action(true, CaptureBackendNotSet), Ignore);
-        // Later: Auto means "back to default", NotSet still nothing.
-        assert_eq!(capture_backend_action(false, CaptureBackendAuto), Withdraw);
-        assert_eq!(capture_backend_action(false, CaptureBackendNotSet), Ignore);
-        // An explicit backend is a request whenever it arrives.
-        for at_login in [true, false] {
-            assert_eq!(
-                capture_backend_action(at_login, CaptureBackendWgc),
-                Request(CaptureBackendWgc)
-            );
-        }
-
-        assert_eq!(effective_capture_backend(&[]), CaptureBackendAuto);
-        let requests = [
-            (1, 1, CaptureBackendWgc),
-            (2, 2, CaptureBackendGdi),
-            (3, 3, CaptureBackendWinMag),
-        ];
-        assert_eq!(effective_capture_backend(&requests), CaptureBackendWinMag);
-        // The latest viewer leaving reveals the one before it.
-        assert_eq!(effective_capture_backend(&requests[..2]), CaptureBackendGdi);
-        assert_eq!(effective_capture_backend(&requests[..1]), CaptureBackendWgc);
-    }
-
-    #[test]
-    fn a_login_with_the_default_does_not_restart_capture() {
-        use super::{
-            apply_capture_backend_action, capture_backend_action, withdraw_capture_backend_request,
-        };
-        use CaptureBackend::*;
-        let conn_a = 9_001;
-        let conn_b = 9_002;
-        // A viewer asks for GDI: the preference changes once.
-        assert!(apply_capture_backend_action(
-            conn_a,
-            capture_backend_action(false, CaptureBackendGdi)
-        ));
-        // A second viewer logs in with the default: nothing changes.
-        assert!(!apply_capture_backend_action(
-            conn_b,
-            capture_backend_action(true, CaptureBackendAuto)
-        ));
-        // The same explicit choice again is not a change either.
-        assert!(!apply_capture_backend_action(
-            conn_a,
-            capture_backend_action(false, CaptureBackendGdi)
-        ));
-        // It leaving restores the default, once.
-        assert!(withdraw_capture_backend_request(conn_a));
-        assert!(!withdraw_capture_backend_request(conn_a));
-        assert!(!withdraw_capture_backend_request(conn_b));
     }
 
     #[test]

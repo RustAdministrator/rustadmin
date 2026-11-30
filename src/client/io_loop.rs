@@ -424,6 +424,8 @@ pub struct Remote<T: InvokeUiSession> {
     connection_round: u32,
     last_hwcodec_generation: u64,
     last_sent_resource_mode: Option<ResourceMode>,
+    /// None until the host reports which profile it applied to the shared stream.
+    host_movie_full: Option<bool>,
     last_sent_video_suspended: Option<bool>,
     /// Whether the host was last told to stop the sound because the application is hidden.
     /// `None`: nothing was sent, the host has the user's own setting from the login.
@@ -498,6 +500,7 @@ impl<T: InvokeUiSession> Remote<T> {
             connection_round: 0,
             last_hwcodec_generation: 0,
             last_sent_resource_mode: None,
+            host_movie_full: None,
             last_sent_video_suspended: None,
             last_sent_audio_suspended: None,
             resource_resume_pending: false,
@@ -519,11 +522,12 @@ impl<T: InvokeUiSession> Remote<T> {
             .lc
             .read()
             .unwrap()
-            .update_supported_decodings_for_resource_mode(resource_mode);
+            .update_supported_decodings_for_resource_mode(resource_mode, false);
         match peer.send(&msg).await {
             Ok(()) => {
                 self.last_hwcodec_generation = generation;
                 self.last_supported_resource_mode = Some(resource_mode);
+                self.handler.ui_handler.update_codec_capabilities();
             }
             Err(error) => {
                 log::warn!("failed to refresh peer supported decodings: {error}");
@@ -638,7 +642,9 @@ impl<T: InvokeUiSession> Remote<T> {
             || audio_changed;
         if wire_changed {
             let mut option = OptionMessage::new();
-            requested.write_option(&mut option);
+            if self.last_sent_resource_mode != Some(requested) {
+                requested.write_option(&mut option);
+            }
             option.video_suspended = (if suspended {
                 BoolOption::Yes
             } else {
@@ -1308,7 +1314,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                 full_movie_transport,
                                 self.handler.movie_resource_mode(),
                             );
-                            let full_movie_mode = effective_movie_mode == EffectiveMovieMode::Full;
+                            let full_movie_mode = effective_movie_mode == EffectiveMovieMode::Full
+                                && self.host_movie_full.unwrap_or(true);
                             let fps_mode = if full_movie_mode {
                                 "movie"
                             } else if fixed_fps {
@@ -1513,16 +1520,18 @@ impl<T: InvokeUiSession> Remote<T> {
                                 video_render_submit_time_us,
                                 video_feedback_queue,
                                 display_refresh_millihz,
-                                requested_video_profile: Some(
-                                    requested_video_profile.config_value().to_owned(),
-                                ),
-                                effective_video_profile: Some(
-                                    effective_movie_mode.profile_label().to_owned(),
-                                ),
-                                movie_target_fps: (requested_video_profile
-                                    == VideoProfile::Movie)
+                                // Once the host reports the stream's profile, local status
+                                // ticks must not overwrite it with this viewer's preference.
+                                requested_video_profile: self.host_movie_full.is_none()
+                                    .then(|| requested_video_profile.config_value().to_owned()),
+                                effective_video_profile: self.host_movie_full.is_none()
+                                    .then(|| effective_movie_mode.profile_label().to_owned()),
+                                movie_target_fps: (self.host_movie_full.is_none()
+                                    && requested_video_profile == VideoProfile::Movie)
                                     .then_some(movie_target_fps),
-                                movie_fallback_reason: movie_fallback_reason.map(str::to_owned),
+                                movie_fallback_reason: movie_fallback_reason
+                                    .filter(|_| self.host_movie_full.is_none())
+                                    .map(str::to_owned),
                                 // Only where a presentation clock really delays the
                                 // frames; the profile alone does not.
                                 movie_playout_delay_ms: (full_movie_mode
@@ -3100,7 +3109,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         host_movie_supported,
                         full_movie_transport,
                         effective_resource_mode,
-                    ) == EffectiveMovieMode::Full;
+                    ) == EffectiveMovieMode::Full && self.host_movie_full.unwrap_or(true);
                     thread.movie_mode.store(movie_mode, Ordering::Relaxed);
                     #[cfg(all(target_os = "android", feature = "mediacodec"))]
                     scrap::mediacodec::set_movie_presentation_mode(display, movie_mode);
@@ -4039,6 +4048,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::SupportedEncoding(e)) => {
                         log::info!("update supported encoding:{:?}", e);
                         self.handler.lc.write().unwrap().supported_encoding = e;
+                        self.handler.ui_handler.update_codec_capabilities();
+                    }
+                    Some(misc::Union::SharedViewers(roster)) => {
+                        self.handler.ui_handler.update_shared_viewers(self.connection_round, roster);
                     }
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);
@@ -4046,6 +4059,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
+                    if !t.from_client && !t.effective_video_profile.is_empty() {
+                        self.host_movie_full =
+                            Some(t.effective_video_profile == EffectiveMovieMode::Full.profile_label());
+                    }
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {

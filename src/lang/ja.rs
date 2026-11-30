@@ -763,5 +763,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Classic", "クラシック"),
         ("Diagnostics", "診断"),
         ("Hide toolbar when keyboard is shown", "キーボード表示中はツールバーを隠す"),
+        ("Connected viewers", "接続中の端末"),
+        ("This connection", "この接続"),
+        ("Disconnect Other", "この端末を切断"),
+        ("Closed manually by another viewer", "別の接続端末によって切断されました"),
     ].iter().cloned().collect();
 }

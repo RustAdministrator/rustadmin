@@ -61,6 +61,91 @@ class TRadioMenu<T> {
       this.enabled = true});
 }
 
+/// Retains the current choices while the viewer fetches updated capabilities.
+class SessionDecoderMenuBuilder extends StatelessWidget {
+  const SessionDecoderMenuBuilder({
+    super.key,
+    required this.id,
+    required this.ffi,
+    required this.builder,
+  });
+
+  final String id;
+  final FFI ffi;
+  final Widget Function(BuildContext, List<TRadioMenu<String>>) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: ffi.ffiModel.codecCapabilitiesGeneration,
+      builder: (context, _, __) => FutureBuilder<List<TRadioMenu<String>>>(
+        future: toolbarCodec(context, id, ffi),
+        builder: (context, snapshot) =>
+            builder(context, snapshot.data ?? const []),
+      ),
+    );
+  }
+}
+
+class DecoderRadioList extends StatefulWidget {
+  const DecoderRadioList({
+    super.key,
+    required this.radios,
+    this.controlAffinity = ListTileControlAffinity.platform,
+    this.contentPadding = EdgeInsets.zero,
+  });
+
+  final List<TRadioMenu<String>> radios;
+  final ListTileControlAffinity controlAffinity;
+  final EdgeInsetsGeometry? contentPadding;
+
+  @override
+  State<DecoderRadioList> createState() =>
+      _DecoderRadioListState();
+}
+
+class _DecoderRadioListState extends State<DecoderRadioList> {
+  String? _selected;
+
+  @override
+  void didUpdateWidget(covariant DecoderRadioList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.radios != oldWidget.radios) {
+      _selected = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.radios.isEmpty) return const SizedBox.shrink();
+    return RadioGroup<String>(
+      groupValue: _selected ?? widget.radios.first.groupValue,
+      onChanged: (value) {
+        if (value == null) return;
+        final item = widget.radios.firstWhere((item) => item.value == value);
+        item.onChanged?.call(value);
+        if (item.enabled && item.onChanged != null) {
+          setState(() => _selected = value);
+        }
+      },
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final item in widget.radios)
+            RadioListTile<String>(
+              controlAffinity: widget.controlAffinity,
+              contentPadding: widget.contentPadding,
+              visualDensity: VisualDensity.compact,
+              value: item.value,
+              enabled: item.onChanged != null,
+              title: item.child,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class TToggleMenu {
   final Widget child;
   final bool value;

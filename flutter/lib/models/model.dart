@@ -150,6 +150,32 @@ class CachedPeerData {
   }
 }
 
+class SharedViewersModel extends ChangeNotifier {
+  List<SharedViewerValue> _viewers = const [];
+  int? _selfId;
+  bool _canDisconnect = false;
+
+  List<SharedViewerValue> get viewers => _viewers;
+  int? get selfId => _selfId;
+  bool get canDisconnect => _canDisconnect;
+  bool get isShared => _viewers.length > 1;
+
+  void apply(SharedViewersSessionEvent event) {
+    _viewers = event.viewers;
+    _selfId = event.selfId;
+    _canDisconnect = event.canDisconnect;
+    notifyListeners();
+  }
+
+  void clear() {
+    if (_viewers.isEmpty && _selfId == null && !_canDisconnect) return;
+    _viewers = const [];
+    _selfId = null;
+    _canDisconnect = false;
+    notifyListeners();
+  }
+}
+
 class FfiModel with ChangeNotifier {
   CachedPeerData cachedPeerData = CachedPeerData();
   PeerInfo _pi = PeerInfo();
@@ -177,6 +203,16 @@ class FfiModel with ChangeNotifier {
   Timer? _authenticatedHandoffFallbackTimer;
 
   Timer? timerScreenshot;
+
+  final codecCapabilitiesGeneration = ValueNotifier<int>(0);
+  final sharedViewers = SharedViewersModel();
+
+  @override
+  void dispose() {
+    codecCapabilitiesGeneration.dispose();
+    sharedViewers.dispose();
+    super.dispose();
+  }
 
   Rect? get rect => _rect;
   bool get isOriginalResolutionSet =>
@@ -329,6 +365,7 @@ class FfiModel with ChangeNotifier {
     _authenticatedHandoffNotified = false;
     _receivedInitialPermissions.clear();
     timerScreenshot?.cancel();
+    sharedViewers.clear();
   }
 
   setConnectionType(
@@ -520,6 +557,8 @@ class FfiModel with ChangeNotifier {
       parent.target?.applyScreenViewAuthority(event);
     } else if (event is DisplayRenderStateSessionEvent) {
       parent.target?.displayRenderStates.apply(event);
+    } else if (event is SharedViewersSessionEvent) {
+      parent.target?.ffiModel.sharedViewers.apply(event);
     } else if (event is ClipboardSessionEvent) {
       if (isIOS) {
         unawaited(ForegroundClipboardSync.instance.applyRemoteText(event.content));
@@ -552,6 +591,8 @@ class FfiModel with ChangeNotifier {
           parent.target?.chatModel.onVoiceCallIncoming();
         case SessionSignal.exitRelativeMouseMode:
           parent.target?.inputModel.exitRelativeMouseModeWithKeyRelease();
+        case SessionSignal.codecCapabilitiesChanged:
+          codecCapabilitiesGeneration.value++;
       }
     } else if (event is CursorShapeSessionEvent) {
       updateLastCursorIdValue(event.id);

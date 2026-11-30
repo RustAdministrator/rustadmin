@@ -619,6 +619,14 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Message(msg_out));
     }
 
+    pub fn disconnect_shared_viewer(&self, target: i32) {
+        let mut misc = Misc::new();
+        misc.set_disconnect_shared_viewer(target);
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(Data::Message(msg));
+    }
+
     pub fn request_permission(&self, name: String) {
         let mut request_id = hbb_common::rand::random::<u64>();
         if request_id == 0 {
@@ -881,23 +889,29 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn update_supported_decodings(&self) {
+        self.send_decoder_preferences(true);
+    }
+
+    pub(crate) fn send_decoder_preferences(&self, claim_video_settings: bool) {
         let lc = self.lc.read().unwrap();
         let resource_mode = lc.resource_mode(false);
-        let msg = lc.update_supported_decodings_for_resource_mode(resource_mode);
+        let msg =
+            lc.update_supported_decodings_for_resource_mode(resource_mode, claim_video_settings);
         log::info!("diag viewer sending supported_decoding update");
         self.send(Data::Message(msg));
     }
 
     pub fn use_texture_render_changed(&self) {
-        self.decoder_settings_changed();
+        self.decoder_settings_changed(false);
     }
 
-    pub fn decoder_settings_changed(&self) {
+    pub fn decoder_settings_changed(&self, claim_video_settings: bool) {
         // Backend-only changes keep the wire format, but the new decoder still
         // needs a reference frame. Do not depend on an encoder format change.
         self.send(Data::ResetDecoder(None));
-        self.update_supported_decodings();
+        self.send_decoder_preferences(claim_video_settings);
         self.send(Data::Message(LoginConfigHandler::refresh()));
+        self.ui_handler.update_codec_capabilities();
     }
 
     pub fn restart_remote_device(&self) {
@@ -2518,6 +2532,9 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn on_connected(&self, conn_type: ConnType);
     fn update_privacy_mode(&self);
     fn set_permission(&self, name: &str, value: bool);
+    /// Notify Flutter that local or remote decoder capabilities changed.
+    fn update_codec_capabilities(&self) {}
+    fn update_shared_viewers(&self, _round: u32, _roster: SharedViewers) {}
     fn close_success(&self);
     fn update_quality_status(&self, qs: QualityStatus);
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str);
@@ -3524,7 +3541,7 @@ mod mobile_soft_keyboard_tests {
     #[test]
     fn decoder_backend_change_resets_then_requests_reference_frame() {
         let (session, mut receiver) = text_session("auto", None);
-        session.decoder_settings_changed();
+        session.decoder_settings_changed(true);
         assert!(matches!(
             receiver.try_recv().unwrap(),
             Data::ResetDecoder(None)

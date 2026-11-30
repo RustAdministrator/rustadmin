@@ -114,7 +114,7 @@ impl EffectiveMovieMode {
     }
 
     /// The profile the host applies for a viewer, for the quality monitor. The Text profile
-    /// applies only while every viewer asks for it and AV1 can be used.
+    /// applies when the selected viewer requests it and AV1 can be used.
     pub(crate) fn effective_profile_label(
         self,
         requested: VideoProfile,

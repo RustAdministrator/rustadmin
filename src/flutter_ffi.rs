@@ -559,6 +559,12 @@ pub fn session_toggle_option(session_id: SessionID, value: String) {
     }
 }
 
+pub fn session_disconnect_shared_viewer(session_id: SessionID, viewer_id: i32) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.disconnect_shared_viewer(viewer_id);
+    }
+}
+
 pub fn session_toggle_privacy_mode(session_id: SessionID, impl_key: String, on: bool) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.toggle_privacy_mode(impl_key, on);
@@ -2194,7 +2200,7 @@ pub fn main_set_local_option(key: String, value: String) {
     }
     if is_d3d_render_key {
         for session in sessions::get_sessions() {
-            session.update_supported_decodings();
+            session.send_decoder_preferences(false);
         }
     }
 }
@@ -3119,7 +3125,7 @@ pub fn session_alternative_codecs(session_id: SessionID) -> String {
 
 pub fn session_change_prefer_codec(session_id: SessionID) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.decoder_settings_changed();
+        session.decoder_settings_changed(true);
     }
 }
 

@@ -82,6 +82,7 @@ pub(crate) fn classify(msg: &Message) -> ScopeClass {
             | Some(misc::Union::ClientRecordStatus(_)) => VideoBroadcast,
             Some(misc::Union::AudioFormat(_)) => Audio,
             Some(misc::Union::ElevationRequest(_))
+            | Some(misc::Union::DisconnectSharedViewer(_))
             | Some(misc::Union::ToggleVirtualDisplay(_))
             | Some(misc::Union::TogglePrivacyMode(_))
             | Some(misc::Union::ChangeResolution(_))

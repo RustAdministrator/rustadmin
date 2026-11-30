@@ -851,5 +851,9 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Diagnostics", "Диагностика"),
         ("Hide toolbar when keyboard is shown", "Скрывать панель инструментов при открытой клавиатуре"),
         ("The connection manager failed to start on the remote computer", "На удалённом компьютере не запустился менеджер подключений"),
+        ("Connected viewers", "Подключённые устройства"),
+        ("This connection", "Это подключение"),
+        ("Disconnect Other", "Отключить это устройство"),
+        ("Closed manually by another viewer", "Соединение завершено с другого подключённого устройства"),
     ].iter().cloned().collect();
 }

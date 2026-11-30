@@ -2,7 +2,13 @@ use super::*;
 use crate::video_profile::{
     text_bitrate_kbps, VideoProfile, MOVIE_DEFAULT_TARGET_FPS, TEXT_MAX_FPS,
 };
-use hbb_common::resource_policy::ResourceMode;
+use hbb_common::{
+    message_proto::{
+        option_message::{BoolOption, CaptureBackend},
+        ImageQuality, OptionMessage,
+    },
+    resource_policy::ResourceMode,
+};
 use scrap::codec::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
 use std::{
     collections::{BTreeMap, HashSet, VecDeque},
@@ -764,6 +770,16 @@ struct UserData {
     text_grayscale: bool,
     /// Text profile: the bitrate target this viewer asked for, 0 for the default.
     text_bitrate_kbps: u32,
+    /// Monotonic order of this viewer's most recent connection-property request.
+    /// A shared encoder follows the newest live request and promotes the previous
+    /// request when its connection closes.
+    settings_sequence: u64,
+    /// Camera and other isolated services retain settings without claiming the
+    /// shared desktop owner.
+    shared_claimed: bool,
+    /// The capture backend retained by this viewer's shared profile. `None`
+    /// means Auto and keeps omitted legacy fields non-authoritative.
+    capture_backend: Option<CaptureBackend>,
 }
 
 #[derive(Debug, Clone)]
@@ -885,6 +901,7 @@ pub struct VideoQoS {
     users: HashMap<i32, UserData>,
     displays: HashMap<String, DisplayData>,
     abr_config: bool,
+    settings_sequence: u64,
 }
 
 impl Default for VideoQoS {
@@ -893,6 +910,7 @@ impl Default for VideoQoS {
             users: Default::default(),
             displays: Default::default(),
             abr_config: true,
+            settings_sequence: 0,
         }
     }
 }
@@ -913,11 +931,10 @@ impl VideoQoS {
     }
 
     fn requested_resource_mode(&self) -> ResourceMode {
-        self.users
-            .values()
-            .fold(ResourceMode::Normal, |mode, user| {
-                mode.strongest(user.resource_mode)
-            })
+        self.active_user()
+            .or_else(|| self.latest_user())
+            .map(|(_, user)| user.resource_mode)
+            .unwrap_or(ResourceMode::Normal)
     }
 
     fn effective_resource_mode(&self) -> ResourceMode {
@@ -928,23 +945,165 @@ impl VideoQoS {
         self.requested_resource_mode()
     }
 
-    pub(crate) fn set_resource_mode_request(
-        &mut self,
-        id: i32,
-        mode: ResourceMode,
-    ) -> Option<ResourceMode> {
-        // Login option delivery can race the normal connection-open hook.
-        // Preserve an early request in the same UserData entry; on_connection_open
-        // deliberately uses entry() as well so it cannot overwrite the request.
-        let user = self.users.entry(id).or_default();
-        user.resource_mode = mode;
+    #[cfg(test)]
+    fn set_resource_mode_request(&mut self, id: i32, mode: ResourceMode) -> Option<ResourceMode> {
+        let mut options = OptionMessage::new();
+        mode.write_option(&mut options);
+        self.apply_shared_request(id, &options);
+        self.refresh_shared_policy();
         Some(self.requested_resource_mode())
     }
 
-    pub(crate) fn clear_resource_mode_request(&mut self, id: i32) -> Option<ResourceMode> {
-        let user = self.users.get_mut(&id)?;
-        user.resource_mode = ResourceMode::Normal;
-        Some(self.requested_resource_mode())
+    fn touch_settings(&mut self, id: i32) {
+        if let Some(user) = self.users.get_mut(&id) {
+            self.settings_sequence = self.settings_sequence.saturating_add(1);
+            user.settings_sequence = self.settings_sequence;
+        }
+    }
+
+    fn active_user(&self) -> Option<(i32, &UserData)> {
+        self.users
+            .iter()
+            .filter(|(_, user)| user.shared_claimed && user.settings_sequence != 0)
+            .max_by_key(|(_, user)| user.settings_sequence)
+            .map(|(id, user)| (*id, user))
+    }
+
+    fn latest_user(&self) -> Option<(i32, &UserData)> {
+        self.users
+            .iter()
+            .filter(|(_, user)| user.settings_sequence != 0)
+            .max_by_key(|(_, user)| user.settings_sequence)
+            .map(|(id, user)| (*id, user))
+    }
+
+    pub(crate) fn shared_policy_viewer_id(&self) -> Option<i32> {
+        self.active_user().map(|(id, _)| id)
+    }
+
+    pub(crate) fn shared_policy_capture_backend(&self) -> CaptureBackend {
+        self.active_user()
+            .or_else(|| self.latest_user())
+            .and_then(|(_, user)| user.capture_backend)
+            .unwrap_or(CaptureBackend::CaptureBackendAuto)
+    }
+
+    #[cfg(test)]
+    fn claim_shared_policy(&mut self, id: i32) {
+        self.apply_shared_request(id, &OptionMessage::new());
+    }
+
+    pub(crate) fn apply_shared_request(&mut self, id: i32, options: &OptionMessage) {
+        // Applying the option can advance the sequence, so sample the old owner first.
+        let previous_owner = self.shared_policy_viewer_id();
+        self.apply_connection_options(id, options);
+        let owner_is_hidden_on_live_monitor = previous_owner == Some(id)
+            && self.displays.iter().any(|(display_name, display)| {
+                is_monitor_service(display_name)
+                    && !display.subscribers.is_empty()
+                    && !display.subscribers.contains(&id)
+            });
+        self.users.entry(id).or_default().shared_claimed = true;
+        self.touch_settings(id);
+        if previous_owner != Some(id) || owner_is_hidden_on_live_monitor {
+            self.refresh_shared_policy_for_user(id);
+        }
+    }
+
+    /// Recompute display state after the host-wide resource mode or active
+    /// profile changes. Adaptive feedback still updates each viewer's retained
+    /// state independently.
+    pub(crate) fn refresh_shared_policy(&mut self) {
+        let displays: Vec<String> = self.displays.keys().cloned().collect();
+        for display_name in displays {
+            self.adjust_fps(&display_name);
+            self.reset_display_ratio_to_active_quality(&display_name);
+        }
+    }
+
+    fn refresh_shared_policy_for_user(&mut self, id: i32) {
+        let display_names: Vec<String> = self
+            .displays
+            .iter()
+            .filter(|(display_name, display)| {
+                display.subscribers.contains(&id)
+                    || (is_monitor_service(display_name) && !display.subscribers.is_empty())
+            })
+            .map(|(display_name, _)| display_name.clone())
+            .collect();
+        for display_name in display_names {
+            self.adjust_fps(&display_name);
+            self.reset_display_ratio_to_active_quality(&display_name);
+        }
+    }
+
+    fn reset_display_ratio_to_active_quality(&mut self, display_name: &str) {
+        let ratio = self.latest_quality(display_name).ratio();
+        if let Some(display) = self.displays.get_mut(display_name) {
+            display.ratio = ratio;
+            display.clear_custom_congestion_episode();
+        }
+    }
+
+    /// Apply all connection-scoped video properties present in one option update.
+    /// The caller serializes this with host resource and capture-backend updates.
+    pub(crate) fn apply_connection_options(&mut self, id: i32, options: &OptionMessage) {
+        let user = self.users.entry(id).or_default();
+        if let Some(mode) = ResourceMode::from_wire_update(options.resource_mode) {
+            user.resource_mode = mode;
+            self.touch_settings(id);
+        }
+
+        if let Ok(backend) = options.capture_backend.enum_value() {
+            if backend != CaptureBackend::CaptureBackendNotSet {
+                if let Some(user) = self.users.get_mut(&id) {
+                    user.capture_backend = Some(backend);
+                }
+                self.touch_settings(id);
+            }
+        }
+
+        if let Some(profile) = VideoProfile::from_wire_update(options.video_profile) {
+            self.user_video_profile(id, profile);
+        }
+
+        if let Ok(quality) = options.image_quality.enum_value() {
+            let image_quality = if quality == ImageQuality::NotSet {
+                if options.custom_image_quality > 0 {
+                    options.custom_image_quality
+                } else {
+                    -1
+                }
+            } else {
+                quality.value()
+            };
+            if image_quality > 0 && quality == ImageQuality::NotSet {
+                self.user_image_quality(id, image_quality);
+            } else if image_quality > 0 {
+                self.user_preset_image_quality(id, image_quality);
+            }
+        }
+
+        if options.custom_fps != 0 {
+            let fps = options.custom_fps.checked_abs().unwrap_or(i32::MAX) as u32;
+            if options.custom_fps < 0 {
+                self.user_fixed_fps(id, fps);
+            } else {
+                self.user_custom_fps(id, fps);
+            }
+        }
+
+        let text_grayscale = options
+            .text_grayscale
+            .enum_value()
+            .ok()
+            .filter(|value| *value != BoolOption::NotSet)
+            .map(|value| value == BoolOption::Yes);
+        let text_bitrate_kbps =
+            (options.text_bitrate_kbps != 0).then_some(options.text_bitrate_kbps);
+        if text_grayscale.is_some() || text_bitrate_kbps.is_some() {
+            self.user_text_options(id, text_grayscale, text_bitrate_kbps);
+        }
     }
 
     // Get current FPS within valid range
@@ -1496,16 +1655,27 @@ impl VideoQoS {
 
     // Clean up user session
     pub fn on_connection_close(&mut self, id: i32) {
-        let affected_displays = self.display_names_for_user(id);
+        let global_owner_left = self.shared_policy_viewer_id() == Some(id);
+        let displays: Vec<_> = self.displays.iter()
+            .filter(|(_, display)| global_owner_left || display.subscribers.contains(&id))
+            .map(|(name, _)| {
+                let owner_left = self.active_user_for_display(name)
+                    .is_some_and(|(owner, _)| owner == id);
+                (name.clone(), owner_left)
+            })
+            .collect();
         self.users.remove(&id);
-        for display_name in &affected_displays {
-            if let Some(display) = self.displays.get_mut(display_name) {
+        for (name, owner_left) in displays {
+            if let Some(display) = self.displays.get_mut(&name) {
                 display.subscribers.remove(&id);
             }
-            if !self.full_movie_mode(display_name) {
-                self.clear_datagram_admission_for_display(display_name);
+            if !self.full_movie_mode(&name) {
+                self.clear_datagram_admission_for_display(&name);
             }
-            self.adjust_fps(display_name);
+            self.adjust_fps(&name);
+            if owner_left {
+                self.reset_display_ratio_to_active_quality(&name);
+            }
         }
     }
 
@@ -1521,6 +1691,7 @@ impl VideoQoS {
             log::warn!("custom_fps adaptive ignored: unknown_user_id={id}, fps={fps}");
             return;
         }
+        self.touch_settings(id);
         self.adjust_displays_for_user(id);
         log::info!("custom_fps adaptive applied: user_id={id}, fps={fps}");
     }
@@ -1537,6 +1708,7 @@ impl VideoQoS {
             log::warn!("custom_fps fixed ignored: unknown_user_id={id}, fps={fps}");
             return;
         }
+        self.touch_settings(id);
         self.adjust_displays_for_user(id);
         log::info!("custom_fps fixed applied: user_id={id}, fps={fps}");
     }
@@ -1562,6 +1734,7 @@ impl VideoQoS {
             }
         }
         user.video_profile = profile;
+        self.touch_settings(id);
         if changed {
             self.clear_user_datagram_admission(id);
             self.adjust_displays_for_user(id);
@@ -1658,6 +1831,7 @@ impl VideoQoS {
         } else {
             return;
         }
+        self.touch_settings(id);
         for display_name in self.display_names_for_user(id) {
             let ratio = self.latest_quality(&display_name).ratio();
             if let Some(display) = self.displays.get_mut(&display_name) {
@@ -1677,6 +1851,7 @@ impl VideoQoS {
         } else {
             return;
         }
+        self.touch_settings(id);
         self.user_image_quality(id, image_quality);
         self.adjust_displays_for_user(id);
     }
@@ -2055,6 +2230,9 @@ impl VideoQoS {
             .get(video_service_name)
             .map(|display| display.subscribers.clone())
             .unwrap_or_default();
+        let previous_owner = self
+            .active_user_for_display(video_service_name)
+            .map(|(owner_id, _)| owner_id);
         let changed = previous_subscribers != subscribers;
         if let Some(display) = self.displays.get_mut(video_service_name) {
             display.subscribers = subscribers.clone();
@@ -2077,6 +2255,13 @@ impl VideoQoS {
                 self.clear_datagram_admission_for_display(video_service_name);
             }
             self.adjust_fps(video_service_name);
+            let owner_changed = previous_owner
+                != self
+                    .active_user_for_display(video_service_name)
+                    .map(|(owner_id, _)| owner_id);
+            if owner_changed {
+                self.reset_display_ratio_to_active_quality(video_service_name);
+            }
             let mut subscriber_ids: Vec<i32> = self
                 .displays
                 .get(video_service_name)
@@ -2093,7 +2278,8 @@ impl VideoQoS {
         }
     }
 
-    pub fn all_subscribers_request_movie(&self, video_service_name: &str) -> bool {
+    #[cfg(test)]
+    fn all_subscribers_request_movie(&self, video_service_name: &str) -> bool {
         let mut subscribers = self.subscribed_users(video_service_name).peekable();
         subscribers.peek().is_some()
             && subscribers.all(|user| user.video_profile == VideoProfile::Movie)
@@ -2104,23 +2290,43 @@ impl VideoQoS {
             return false;
         }
         let mut subscribers = self.subscribed_users(video_service_name).peekable();
-        subscribers.peek().is_some()
-            && subscribers.all(|user| {
-                user.video_profile == VideoProfile::Movie
-                    && user.video_feedback_capable
-                    && user.movie_transport_capable
-            })
+        self.active_user_for_display(video_service_name)
+            .is_some_and(|(_, user)| user.video_profile == VideoProfile::Movie)
+            && subscribers.peek().is_some()
+            && subscribers.all(|user| user.video_feedback_capable && user.movie_transport_capable)
+    }
+
+    /// The profile currently usable by the shared encoder for this display.
+    /// The active request selects Movie or Text; peer capabilities and host
+    /// resource limits can still reduce it to Standard.
+    pub(crate) fn effective_video_profile(&self, video_service_name: &str) -> VideoProfile {
+        if self.full_movie_mode(video_service_name) {
+            VideoProfile::Movie
+        } else if self.full_text_mode(video_service_name) {
+            VideoProfile::Text
+        } else {
+            VideoProfile::Standard
+        }
+    }
+
+    /// The active viewer's requested profile before shared capability and
+    /// resource compatibility gates are applied.
+    pub(crate) fn shared_requested_profile(
+        &self,
+        video_service_name: &str,
+    ) -> Option<VideoProfile> {
+        self.active_user_for_display(video_service_name)
+            .map(|(_, user)| user.video_profile)
     }
 
     pub(crate) fn movie_target_fps(&self, video_service_name: &str) -> u32 {
         let target = self
-            .subscribed_users(video_service_name)
-            .map(|user| {
+            .active_user_for_display(video_service_name)
+            .map(|(_, user)| {
                 user.custom_fps
                     .unwrap_or(MOVIE_DEFAULT_TARGET_FPS)
                     .clamp(MIN_FPS, MAX_FPS)
             })
-            .min()
             .unwrap_or(MOVIE_DEFAULT_TARGET_FPS)
             .clamp(MIN_FPS, MAX_FPS);
         self.effective_resource_mode()
@@ -2145,41 +2351,43 @@ impl VideoQoS {
         if let Some(bitrate_kbps) = bitrate_kbps {
             user.text_bitrate_kbps = bitrate_kbps;
         }
+        self.touch_settings(id);
     }
 
-    /// Every viewer of this display asks for the Text profile: they share its encoder.
+    /// The active viewer asks for the Text profile. Other viewers still share
+    /// the encoder, but their Standard request does not veto the active owner;
+    /// the codec layer retains the all-peer AV1 capability check.
     pub(crate) fn full_text_mode(&self, video_service_name: &str) -> bool {
-        let mut subscribers = self.subscribed_users(video_service_name).peekable();
-        subscribers.peek().is_some()
-            && subscribers.all(|user| user.video_profile == VideoProfile::Text)
+        self.effective_resource_mode() != ResourceMode::MinimizeGpu
+            && self
+                .active_user_for_display(video_service_name)
+                .is_some_and(|(_, user)| user.video_profile == VideoProfile::Text)
+            && self.subscribed_users(video_service_name).next().is_some()
     }
 
-    /// The Text profile's bitrate target of this display (kbit/s): the lowest any of its
-    /// viewers asks for. `None` outside the profile.
+    /// The Text profile's bitrate target of this display (kbit/s), selected from the
+    /// newest live viewer profile. `None` outside the profile.
     pub(crate) fn text_bitrate_kbps(&self, video_service_name: &str) -> Option<u32> {
         if !self.full_text_mode(video_service_name) {
             return None;
         }
-        self.subscribed_users(video_service_name)
-            .map(|user| text_bitrate_kbps(user.text_bitrate_kbps))
-            .min()
+        self.active_user_for_display(video_service_name)
+            .map(|(_, user)| text_bitrate_kbps(user.text_bitrate_kbps))
     }
 
-    /// The Text profile on this display, and all its viewers want grayscale: one of them
-    /// wanting colour keeps the colour for the shared stream.
+    /// The Text profile on this display follows the newest live viewer's grayscale request.
     pub(crate) fn text_grayscale(&self, video_service_name: &str) -> bool {
         self.full_text_mode(video_service_name)
             && self
-                .subscribed_users(video_service_name)
-                .all(|user| user.text_grayscale)
+                .active_user_for_display(video_service_name)
+                .is_some_and(|(_, user)| user.text_grayscale)
     }
 
     pub(crate) fn custom_encoder_fps(&self, video_service_name: &str) -> Option<u32> {
         let text = self.full_text_mode(video_service_name);
         let fps = self
-            .subscribed_users(video_service_name)
-            .filter_map(|user| user.custom_fps)
-            .max()
+            .active_user_for_display(video_service_name)
+            .and_then(|(_, user)| user.custom_fps)
             .map(|fps| fps.clamp(MIN_FPS, MAX_FPS))
             .map(|fps| if text { fps.min(TEXT_MAX_FPS) } else { fps });
         fps.map(|fps| {
@@ -2287,9 +2495,8 @@ impl VideoQoS {
 
     #[inline]
     fn locked_fps(&self, video_service_name: &str) -> Option<u32> {
-        self.subscribed_users(video_service_name)
-            .filter_map(|user| user.fixed_fps)
-            .max()
+        self.active_user_for_display(video_service_name)
+            .and_then(|(_, user)| user.fixed_fps)
             .map(|fps| {
                 let fps = fps.clamp(MIN_FPS, MAX_FPS);
                 self.effective_resource_mode()
@@ -2305,20 +2512,18 @@ impl VideoQoS {
         }
 
         let fps = self
-            .subscribed_users(video_service_name)
-            .map(Self::requested_fps)
-            .max()
+            .active_user_for_display(video_service_name)
+            .map(|(_, user)| Self::requested_fps(user))
             .unwrap_or(FPS);
         self.effective_resource_mode()
             .active_fps_cap()
             .map_or(fps, |cap| fps.min(cap))
     }
 
-    // Get latest quality settings from all users
+    // Get the latest retained quality setting from the active viewer profile.
     pub fn latest_quality(&self, video_service_name: &str) -> Quality {
-        self.subscribed_users(video_service_name)
-            .filter_map(|user| user.quality)
-            .max_by_key(|(time, _)| *time)
+        self.active_user_for_display(video_service_name)
+            .and_then(|(_, user)| user.quality)
             .unwrap_or((0, Quality::Balanced))
             .1
     }
@@ -2326,10 +2531,9 @@ impl VideoQoS {
     /// How long ago the latest quality setting of a viewer of this display was made.
     pub fn latest_quality_age(&self, video_service_name: &str) -> Duration {
         let latest = self
-            .subscribed_users(video_service_name)
-            .filter_map(|user| user.quality)
+            .active_user_for_display(video_service_name)
+            .and_then(|(_, user)| user.quality)
             .map(|(time, _)| time)
-            .max()
             .unwrap_or(0);
         Duration::from_millis(hbb_common::get_time().saturating_sub(latest).max(0) as u64)
     }
@@ -2595,6 +2799,29 @@ impl VideoQoS {
             .filter_map(|id| self.users.get(id))
     }
 
+    fn active_user_for_display<'a>(
+        &'a self,
+        video_service_name: &str,
+    ) -> Option<(i32, &'a UserData)> {
+        if is_monitor_service(video_service_name)
+            && self
+                .displays
+                .get(video_service_name)
+                .is_some_and(|display| !display.subscribers.is_empty())
+        {
+            if let Some(active) = self.active_user() {
+                return Some(active);
+            }
+        }
+        self.displays
+            .get(video_service_name)
+            .into_iter()
+            .flat_map(|display| display.subscribers.iter())
+            .filter_map(|id| self.users.get(id).map(|user| (*id, user)))
+            .filter(|(_, user)| user.settings_sequence != 0)
+            .max_by_key(|(_, user)| user.settings_sequence)
+    }
+
     fn display_names_for_user(&self, id: i32) -> Vec<String> {
         self.displays
             .iter()
@@ -2608,6 +2835,10 @@ impl VideoQoS {
             self.adjust_fps(&display_name);
         }
     }
+}
+
+fn is_monitor_service(video_service_name: &str) -> bool {
+    video_service_name.starts_with("monitor")
 }
 
 fn video_service_display_index(video_service_name: &str) -> Option<i32> {
@@ -2696,7 +2927,7 @@ mod tests {
     }
 
     #[test]
-    fn resource_mode_requests_use_strongest_live_user_and_withdrawal() {
+    fn resource_mode_requests_follow_active_user_and_withdrawal() {
         let mut qos = VideoQoS::default();
         assert_eq!(
             qos.set_resource_mode_request(99, ResourceMode::LowPower),
@@ -2722,10 +2953,10 @@ mod tests {
         assert_eq!(qos.resource_mode(), ResourceMode::MinimizeGpu);
 
         assert_eq!(
-            qos.clear_resource_mode_request(2),
-            Some(ResourceMode::LowPower)
+            qos.set_resource_mode_request(2, ResourceMode::Normal),
+            Some(ResourceMode::Normal)
         );
-        assert_eq!(qos.resource_mode(), ResourceMode::LowPower);
+        assert_eq!(qos.resource_mode(), ResourceMode::Normal);
         qos.on_connection_close(1);
         assert_eq!(qos.resource_mode(), ResourceMode::Normal);
     }
@@ -2750,7 +2981,7 @@ mod tests {
         assert!(!qos.full_movie_mode(MONITOR_SERVICE));
 
         assert_eq!(
-            qos.clear_resource_mode_request(1),
+            qos.set_resource_mode_request(1, ResourceMode::Normal),
             Some(ResourceMode::Normal)
         );
         assert_eq!(qos.fps(MONITOR_SERVICE), 120);
@@ -2773,39 +3004,201 @@ mod tests {
     }
 
     #[test]
-    fn the_text_profile_needs_every_viewer_and_takes_the_lowest_bitrate() {
+    fn the_text_profile_follows_the_active_viewer_and_bitrate() {
         let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
         assert!(!qos.full_text_mode(MONITOR_SERVICE));
         assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), None);
 
         qos.user_video_profile(1, VideoProfile::Text);
-        // The other viewer shares the encoder in another profile.
-        assert!(!qos.full_text_mode(MONITOR_SERVICE));
-
-        qos.user_video_profile(2, VideoProfile::Text);
+        // Viewer 2 remains Standard, but viewer 1 owns the shared request.
         assert!(qos.full_text_mode(MONITOR_SERVICE));
+        assert_eq!(
+            qos.shared_requested_profile(MONITOR_SERVICE),
+            Some(VideoProfile::Text)
+        );
+        assert_eq!(
+            qos.effective_video_profile(MONITOR_SERVICE),
+            VideoProfile::Text
+        );
         assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), Some(1_000));
 
         qos.user_text_options(1, None, Some(600));
-        qos.user_text_options(2, None, Some(2_000));
+        assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), Some(600));
+        // A Standard-only FPS change promotes viewer 2 and exits Text.
+        qos.user_custom_fps(2, 30);
+        assert!(!qos.full_text_mode(MONITOR_SERVICE));
+        assert_eq!(
+            qos.shared_requested_profile(MONITOR_SERVICE),
+            Some(VideoProfile::Standard)
+        );
+        assert_eq!(
+            qos.effective_video_profile(MONITOR_SERVICE),
+            VideoProfile::Standard
+        );
+        qos.on_connection_close(2);
         assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), Some(600));
     }
 
     #[test]
-    fn grayscale_needs_every_viewer_of_the_text_profile() {
+    fn grayscale_follows_the_active_text_viewer() {
         let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
         qos.user_text_options(1, Some(true), None);
-        qos.user_text_options(2, Some(true), None);
-        // Grayscale belongs to the Text profile.
-        assert!(!qos.text_grayscale(MONITOR_SERVICE));
-
         qos.user_video_profile(1, VideoProfile::Text);
-        qos.user_video_profile(2, VideoProfile::Text);
+        // Viewer 2 is Standard and does not veto the active Text owner.
+        assert!(qos.full_text_mode(MONITOR_SERVICE));
         assert!(qos.text_grayscale(MONITOR_SERVICE));
 
-        // One viewer wanting colour keeps the colour for the shared stream.
-        qos.user_text_options(2, Some(false), None);
+        // A Standard-only property change promotes viewer 2 and exits Text.
+        qos.user_custom_fps(2, 30);
         assert!(!qos.text_grayscale(MONITOR_SERVICE));
+        qos.on_connection_close(2);
+        assert!(qos.text_grayscale(MONITOR_SERVICE));
+    }
+
+    #[test]
+    fn shared_profile_owner_is_promoted_and_restored_on_close() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
+        qos.user_video_profile(1, VideoProfile::Text);
+        qos.user_text_options(1, Some(true), Some(600));
+        qos.user_custom_fps(1, 30);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.set_resource_mode_request(1, ResourceMode::LowPower);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(1));
+
+        qos.user_video_profile(2, VideoProfile::Text);
+        qos.user_text_options(2, Some(false), Some(2_000));
+        qos.user_custom_fps(2, 60);
+        qos.user_image_quality(2, ImageQuality::Low.value());
+        qos.set_resource_mode_request(2, ResourceMode::MinimizeGpu);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(2));
+        assert_eq!(qos.resource_mode(), ResourceMode::MinimizeGpu);
+        assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), None);
+        assert!(!qos.text_grayscale(MONITOR_SERVICE));
+        assert_eq!(qos.custom_encoder_fps(MONITOR_SERVICE), Some(10));
+        assert_eq!(qos.latest_quality(MONITOR_SERVICE), Quality::Low);
+        qos.user_network_delay(1, 300);
+        qos.user_auto_adjust_fps(1, 10);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(2));
+
+        qos.on_connection_close(2);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(1));
+        assert_eq!(qos.resource_mode(), ResourceMode::LowPower);
+        assert_eq!(qos.text_bitrate_kbps(MONITOR_SERVICE), Some(600));
+        assert!(qos.text_grayscale(MONITOR_SERVICE));
+        assert_eq!(qos.custom_encoder_fps(MONITOR_SERVICE), Some(10));
+        assert_eq!(qos.latest_quality(MONITOR_SERVICE), Quality::Best);
+    }
+
+    #[test]
+    fn capture_backend_is_retained_per_owner_and_restored_on_close() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
+        let explicit = OptionMessage {
+            capture_backend: CaptureBackend::CaptureBackendDxgi.into(),
+            ..Default::default()
+        };
+        qos.apply_connection_options(1, &explicit);
+        qos.claim_shared_policy(1);
+        assert_eq!(
+            qos.shared_policy_capture_backend(),
+            CaptureBackend::CaptureBackendDxgi
+        );
+
+        let automatic = OptionMessage {
+            capture_backend: CaptureBackend::CaptureBackendAuto.into(),
+            ..Default::default()
+        };
+        qos.apply_connection_options(2, &automatic);
+        qos.claim_shared_policy(2);
+        assert_eq!(
+            qos.shared_policy_capture_backend(),
+            CaptureBackend::CaptureBackendAuto
+        );
+
+        // A property-only claim keeps viewer 1's retained capture choice.
+        qos.apply_connection_options(1, &OptionMessage::default());
+        qos.claim_shared_policy(1);
+        assert_eq!(
+            qos.shared_policy_capture_backend(),
+            CaptureBackend::CaptureBackendDxgi
+        );
+
+        qos.on_connection_close(1);
+        assert_eq!(
+            qos.shared_policy_capture_backend(),
+            CaptureBackend::CaptureBackendAuto
+        );
+    }
+
+    #[test]
+    fn returning_owner_claim_restores_ratio_and_fps_before_inactive_close() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
+        establish_viewer(&mut qos, 1, MONITOR_SERVICE);
+        establish_viewer(&mut qos, 2, MONITOR_SERVICE);
+
+        let viewer_a = OptionMessage {
+            capture_backend: CaptureBackend::CaptureBackendDxgi.into(),
+            ..Default::default()
+        };
+        qos.apply_shared_request(1, &viewer_a);
+        qos.user_fixed_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+
+        let viewer_b = OptionMessage {
+            capture_backend: CaptureBackend::CaptureBackendAuto.into(),
+            ..Default::default()
+        };
+        qos.apply_shared_request(2, &viewer_b);
+        qos.user_fixed_fps(2, 30);
+        qos.user_image_quality(2, ImageQuality::Low.value());
+        assert_eq!(qos.shared_policy_viewer_id(), Some(2));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 30);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Low.ratio());
+
+        // Viewer A returns with a capture-only update. Its retained quality/FPS
+        // must become active even though applying the option advances A's
+        // sequence before the shared claim is promoted.
+        qos.apply_shared_request(1, &viewer_a);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(1));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 60);
+        assert_eq!(qos.latest_quality(MONITOR_SERVICE), Quality::Best);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Best.ratio());
+        assert_eq!(
+            qos.shared_policy_capture_backend(),
+            CaptureBackend::CaptureBackendDxgi
+        );
+
+        // Closing the now-inactive viewer must not reset the active owner's
+        // display ratio or FPS.
+        qos.on_connection_close(2);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(1));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 60);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Best.ratio());
+    }
+
+    #[test]
+    fn resource_only_claim_recomputes_fps_and_restores_quality() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
+        qos.user_fixed_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.set_resource_mode_request(1, ResourceMode::LowPower);
+
+        qos.user_fixed_fps(2, 60);
+        qos.user_image_quality(2, ImageQuality::Low.value());
+        qos.set_resource_mode_request(2, ResourceMode::MinimizeGpu);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(2));
+        assert_eq!(qos.resource_mode(), ResourceMode::MinimizeGpu);
+        assert_eq!(qos.fps(MONITOR_SERVICE), 10);
+        assert_eq!(qos.latest_quality(MONITOR_SERVICE), Quality::Low);
+
+        qos.set_resource_mode_request(2, ResourceMode::Normal);
+        assert_eq!(qos.resource_mode(), ResourceMode::Normal);
+        assert_eq!(qos.fps(MONITOR_SERVICE), 60);
+
+        qos.on_connection_close(2);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(1));
+        assert_eq!(qos.resource_mode(), ResourceMode::LowPower);
+        assert_eq!(qos.fps(MONITOR_SERVICE), 10);
+        assert_eq!(qos.latest_quality(MONITOR_SERVICE), Quality::Best);
     }
 
     #[test]
@@ -2827,30 +3220,39 @@ mod tests {
     }
 
     #[test]
-    fn movie_profile_requires_every_active_subscriber() {
+    fn movie_profile_follows_active_viewer_with_peer_capabilities() {
         let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
         assert!(!qos.all_subscribers_request_movie(MONITOR_SERVICE));
 
         qos.user_video_profile(1, VideoProfile::Movie);
         assert!(!qos.all_subscribers_request_movie(MONITOR_SERVICE));
-
-        qos.user_video_profile(2, VideoProfile::Movie);
-        assert!(qos.all_subscribers_request_movie(MONITOR_SERVICE));
-        assert!(!qos.full_movie_mode(MONITOR_SERVICE));
-
         for id in [1, 2] {
             qos.user_video_feedback_capability(id, true);
             qos.user_movie_transport_capability(id, true);
         }
+        // Viewer 2 remains Standard, but viewer 1's Movie request is active.
+        assert!(!qos.all_subscribers_request_movie(MONITOR_SERVICE));
         assert!(qos.full_movie_mode(MONITOR_SERVICE));
+        assert_eq!(
+            qos.shared_requested_profile(MONITOR_SERVICE),
+            Some(VideoProfile::Movie)
+        );
+        assert_eq!(
+            qos.effective_video_profile(MONITOR_SERVICE),
+            VideoProfile::Movie
+        );
         assert_eq!(qos.movie_target_fps(MONITOR_SERVICE), 60);
 
-        qos.user_custom_fps(1, 50);
-        assert_eq!(qos.movie_target_fps(MONITOR_SERVICE), 50);
-
-        qos.user_video_profile(1, VideoProfile::Standard);
-        assert!(!qos.all_subscribers_request_movie(MONITOR_SERVICE));
+        // A Standard-only FPS change promotes viewer 2 and exits Movie.
+        qos.user_custom_fps(2, 50);
         assert!(!qos.full_movie_mode(MONITOR_SERVICE));
+        assert_eq!(
+            qos.effective_video_profile(MONITOR_SERVICE),
+            VideoProfile::Standard
+        );
+        qos.on_connection_close(2);
+        assert!(qos.full_movie_mode(MONITOR_SERVICE));
+        assert_eq!(qos.movie_target_fps(MONITOR_SERVICE), 60);
     }
 
     #[test]
@@ -4247,6 +4649,81 @@ mod tests {
 
         assert!(!qos.startup_safe_mode(MONITOR_SERVICE));
         assert_eq!(qos.fps(MONITOR_SERVICE), FPS);
+    }
+
+    #[test]
+    fn subscriber_owner_attach_and_detach_restores_display_quality() {
+        let mut qos = VideoQoS::default();
+        qos.new_display(MONITOR_SERVICE.to_owned());
+        qos.on_connection_open(1);
+        qos.on_connection_open(2);
+
+        // Login options may arrive before the video service subscribes.
+        qos.user_fixed_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1]));
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Best.ratio());
+
+        qos.user_fixed_fps(2, 30);
+        qos.user_image_quality(2, ImageQuality::Low.value());
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1, 2]));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 30);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Low.ratio());
+
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1]));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 60);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Best.ratio());
+    }
+
+    #[test]
+    fn hidden_shared_owner_keeps_monitor_policy_until_disconnect() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1, 2]);
+        qos.user_fixed_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.claim_shared_policy(1);
+        qos.user_fixed_fps(2, 30);
+        qos.user_image_quality(2, ImageQuality::Low.value());
+        qos.claim_shared_policy(2);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(2));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 30);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Low.ratio());
+
+        // The active viewer is temporarily hidden, but remains connected and
+        // still owns the shared monitor policy.
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1]));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 30);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Low.ratio());
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1, 2]));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 30);
+
+        // An explicit edit while hidden still updates the live monitor.
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1]));
+        qos.user_fixed_fps(2, 45);
+        qos.user_image_quality(2, ImageQuality::Best.value());
+        qos.claim_shared_policy(2);
+        assert_eq!(qos.fps(MONITOR_SERVICE), 45);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Best.ratio());
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1, 2]));
+
+        // Disconnecting the hidden owner restores the remaining subscriber.
+        qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1]));
+        qos.on_connection_close(2);
+        assert_eq!(qos.shared_policy_viewer_id(), Some(1));
+        assert_eq!(qos.fps(MONITOR_SERVICE), 60);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), Quality::Best.ratio());
+    }
+
+    #[test]
+    fn unclaimed_single_viewer_keeps_legacy_resource_request() {
+        let mut qos = qos_with_viewers(CAMERA_SERVICE, &[1]);
+        let mut options = OptionMessage::default();
+        ResourceMode::LowPower.write_option(&mut options);
+        qos.apply_connection_options(1, &options);
+        qos.user_fixed_fps(1, 60);
+
+        assert_eq!(qos.shared_policy_viewer_id(), None);
+        assert_eq!(qos.resource_mode(), ResourceMode::LowPower);
+        assert_eq!(qos.fps(CAMERA_SERVICE), 10);
     }
 
     #[test]

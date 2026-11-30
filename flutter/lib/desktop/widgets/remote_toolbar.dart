@@ -69,6 +69,7 @@ enum _ToolbarMenuId {
   chat,
   voiceCall,
   debug,
+  sharedViewers,
 }
 
 class _ToolbarMenuLifecycleScope extends InheritedWidget {
@@ -932,6 +933,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
     if (!isWebDesktop) {
       toolbarItems.add(_MobileActionMenu(ffi: widget.ffi));
     }
+    if (!isWeb) toolbarItems.add(_SharedViewersMenu(ffi: widget.ffi));
 
     toolbarItems.add(Obx(() {
       if (PrivacyModeState.find(widget.id).isEmpty &&
@@ -2037,24 +2039,26 @@ class _DisplayMenuState extends State<_DisplayMenu> {
   }
 
   codec() {
-    return futureBuilder(
-        future: toolbarCodec(context, id, ffi),
-        hasData: (data) {
-          final v = data as List<TRadioMenu<String>>;
-          if (v.isEmpty) return Offstage();
-
-          return _SubmenuButton(
-              ffi: widget.ffi,
-              child: Text(translate('Decoder')),
-              menuChildren: v
-                  .map((e) => RdoMenuButton(
-                      value: e.value,
-                      groupValue: e.groupValue,
-                      onChanged: e.onChanged,
-                      child: e.child,
-                      ffi: ffi))
-                  .toList());
-        });
+    return SessionDecoderMenuBuilder(
+      key: ValueKey('codec-capabilities-${ffi.sessionId}'),
+      id: id,
+      ffi: ffi,
+      builder: (context, v) {
+        if (v.isEmpty) return Offstage();
+        return _SubmenuButton(
+          ffi: widget.ffi,
+          child: Text(translate('Decoder')),
+          menuChildren: v
+              .map((e) => RdoMenuButton(
+                  value: e.value,
+                  groupValue: e.groupValue,
+                  onChanged: e.onChanged,
+                  child: e.child,
+                  ffi: ffi))
+              .toList(),
+        );
+      },
+    );
   }
 
   Widget resourceMode() {
@@ -3304,6 +3308,135 @@ class _ClipboardDebugMenu extends StatelessWidget {
       ),
     ],
   );
+}
+
+class _SharedViewersMenu extends StatelessWidget {
+  const _SharedViewersMenu({required this.ffi});
+
+  final FFI ffi;
+
+  void _disconnectViewer(int viewerId) {
+    final latest = ffi.ffiModel.sharedViewers;
+    final isLiveOther = latest.canDisconnect &&
+        viewerId != latest.selfId &&
+        latest.viewers.any((viewer) => viewer.id == viewerId);
+    if (!isLiveOther) return;
+    unawaited(
+      bind.sessionDisconnectSharedViewer(
+        sessionId: ffi.sessionId,
+        viewerId: viewerId,
+      ),
+    );
+  }
+
+  Widget _viewerLabel(String name, bool isSelf) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(isSelf ? Icons.person_outline : Icons.computer_outlined, size: 18),
+        const SizedBox(width: 8),
+        Flexible(child: Text(name)),
+        if (isSelf) ...[
+          const SizedBox(width: 8),
+          Text(translate('This connection')),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _menuChildren(SharedViewersModel state) {
+    final children = <Widget>[
+      MenuButton(
+        child: Text(
+          '${translate('Connected viewers')} (${state.viewers.length})',
+        ),
+        onPressed: null,
+      ),
+      const Divider(),
+    ];
+    final names = <String>{};
+    final duplicateNames = <String>{};
+    for (final viewer in state.viewers) {
+      if (!names.add(viewer.name)) duplicateNames.add(viewer.name);
+    }
+    for (final viewer in state.viewers) {
+      final isSelf = viewer.id == state.selfId;
+      final label = _viewerLabel(
+        duplicateNames.contains(viewer.name)
+            ? '${viewer.name} (#${viewer.id})'
+            : viewer.name,
+        isSelf,
+      );
+      if (isSelf || !state.canDisconnect) {
+        children.add(MenuButton(child: label, onPressed: null));
+        continue;
+      }
+      children.add(
+        _SubmenuButton(
+          ffi: ffi,
+          child: label,
+          menuChildren: [
+            MenuButton(
+              child: Text(translate('Disconnect Other')),
+              ffi: ffi,
+              onPressed: () => _disconnectViewer(viewer.id),
+            ),
+          ],
+        ),
+      );
+    }
+    return children;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: ffi.ffiModel.sharedViewers,
+      builder: (context, _) {
+        final state = ffi.ffiModel.sharedViewers;
+        if (!state.isShared) return const Offstage();
+        final count = state.viewers.length > 99
+            ? '99+'
+            : state.viewers.length.toString();
+        return _IconSubmenuButton(
+          menuId: _ToolbarMenuId.sharedViewers,
+          tooltip: 'Connected viewers',
+          icon: Stack(
+            alignment: Alignment.center,
+            children: [
+              const Icon(Icons.people_alt_outlined, color: Colors.white),
+              Positioned(
+                right: 1,
+                top: 1,
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    color: Colors.black87,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: Text(
+                      count,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        height: 1.1,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          color: _ToolbarTheme.blueColor,
+          hoverColor: _ToolbarTheme.hoverBlueColor,
+          ffi: ffi,
+          menuChildrenGetter: (_) => _menuChildren(state),
+        );
+      },
+    );
+  }
 }
 
 class _RecordMenu extends StatelessWidget {

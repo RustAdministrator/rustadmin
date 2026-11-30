@@ -4696,6 +4696,7 @@ impl LoginConfigHandler {
         save_config: bool,
     ) -> Message {
         let bitrate_kbps = text_bitrate_kbps(bitrate_kbps);
+        let (previous_grayscale, previous_bitrate) = self.text_options();
         let in_profile = VideoProfile::from_config(&self.get_option(keys::OPTION_VIDEO_PROFILE))
             == VideoProfile::Text;
         let sound_changed =
@@ -4723,11 +4724,14 @@ impl LoginConfigHandler {
             bitrate_kbps,
             disable_audio
         );
-        let mut option = OptionMessage {
-            text_grayscale: bool_option(grayscale),
-            text_bitrate_kbps: bitrate_kbps,
-            ..Default::default()
-        };
+        // A sound-only edit must leave the current shared video settings in place.
+        let mut option = OptionMessage::new();
+        if grayscale != previous_grayscale {
+            option.text_grayscale = bool_option(grayscale);
+        }
+        if bitrate_kbps != previous_bitrate {
+            option.text_bitrate_kbps = bitrate_kbps;
+        }
         // The sound follows the switch at once while the session is in the profile; outside
         // it the choice is only stored.
         if in_profile && sound_changed {
@@ -5050,7 +5054,7 @@ impl LoginConfigHandler {
                 terminal.service_id = self.get_option(self.get_key_terminal_service_id());
                 lr.set_terminal(terminal);
             }
-            _ => {}
+            ConnType::DEFAULT_CONN => lr.device_name = crate::common::hostname(),
         }
 
         let mut msg_out = Message::new();
@@ -5059,12 +5063,13 @@ impl LoginConfigHandler {
     }
 
     pub fn update_supported_decodings(&self) -> Message {
-        self.update_supported_decodings_for_resource_mode(self.resource_mode(false))
+        self.update_supported_decodings_for_resource_mode(self.resource_mode(false), true)
     }
 
     pub fn update_supported_decodings_for_resource_mode(
         &self,
         resource_mode: ResourceMode,
+        claim_video_settings: bool,
     ) -> Message {
         // Keep the same peer preference, chroma preference, render backend,
         // and adapter context used for login capability negotiation.
@@ -5090,6 +5095,7 @@ impl LoginConfigHandler {
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),
+            claim_video_settings: bool_option(claim_video_settings),
             ..Default::default()
         });
         let mut msg_out = Message::new();
@@ -7872,6 +7878,8 @@ mod audio_playback_tests {
         // Switched off in the profile: the host is told at once, and frames are not played.
         let options = option(&lc.set_text_options(false, 1000, true, false));
         assert_eq!(sound(&options), Ok(BoolOption::Yes));
+        assert_eq!(options.text_grayscale.enum_value(), Ok(BoolOption::NotSet));
+        assert_eq!(options.text_bitrate_kbps, 0);
         store(&mut lc, keys::OPTION_TEXT_DISABLE_AUDIO, "Y");
         assert!(lc.audio_disabled());
         // Another option changes: nothing about the sound is sent again.

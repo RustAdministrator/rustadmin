@@ -47,12 +47,15 @@ lazy_static::lazy_static! {
     static ref USABLE_ENCODING: Arc<Mutex<Option<SupportedEncoding>>> = Arc::new(Mutex::new(None));
     static ref REQUESTED_RESOURCE_MODE: Arc<Mutex<ResourceMode>> =
         Arc::new(Mutex::new(ResourceMode::Normal));
+    /// The viewer whose most recent video request owns the shared encoder policy.
+    /// `None` preserves the legacy aggregate policy used before shared-viewer
+    /// ownership was introduced.
+    static ref SHARED_POLICY_VIEWER: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
     /// Connections that asked for the Text video profile.
     static ref TEXT_PROFILE_PEERS: Arc<Mutex<HashSet<i32>>> = Default::default();
 }
 
-/// Every connection asked for the Text profile and can decode AV1: the encoder is software
-/// AV1 (libaom, tuned for screen content), whatever the codec preferences say.
+/// The negotiated Text profile uses software AV1 and requires AV1 support on every viewer.
 static TEXT_PROFILE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether all of these connections asked for the Text profile (and there is one at least).
@@ -665,6 +668,45 @@ fn preferred_codec_for_resource_mode(
     }
 }
 
+fn preferred_codec_for_shared_viewer(
+    decodings: &HashMap<i32, SupportedDecoding>,
+    usable: UsableCodecs,
+    host_default: PreferCodec,
+    mode: ResourceMode,
+    viewer_id: Option<i32>,
+    h264_hq: bool,
+    h265_hq: bool,
+) -> PreferCodec {
+    let owner = viewer_id.and_then(|id| decodings.get(&id));
+    let Some(decoding) = owner.filter(|_| mode != ResourceMode::MinimizeGpu) else {
+        return preferred_codec_for_resource_mode(decodings, usable, host_default, mode);
+    };
+    let requested_wire = decoding.prefer.enum_value_or(PreferCodec::Auto);
+    let requested_format = format_request(requested_wire);
+    if requested_format != PreferCodec::Auto && usable.supports(requested_format) {
+        match requested_wire {
+            PreferCodec::H264_HQ if h264_hq => PreferCodec::H264_HQ,
+            PreferCodec::H265_HQ if h265_hq => PreferCodec::H265_HQ,
+            _ => requested_format,
+        }
+    } else if usable.supports(host_default) {
+        host_default
+    } else {
+        PreferCodec::Auto
+    }
+}
+
+fn text_profile_for_shared_viewer(
+    decodings: &HashMap<i32, SupportedDecoding>,
+    text_peers: &HashSet<i32>,
+    viewer_id: Option<i32>,
+) -> bool {
+    if let Some(id) = viewer_id {
+        return decodings.contains_key(&id) && text_peers.contains(&id);
+    }
+    all_request_text_profile(decodings.keys(), text_peers)
+}
+
 pub fn preference_from_codec_option(codec: &str) -> PreferCodec {
     match codec {
         "vp8" => PreferCodec::VP8,
@@ -955,6 +997,25 @@ pub enum EncodingUpdate {
 }
 
 impl Encoder {
+    /// Selects the active viewer whose last request controls the shared
+    /// encoder. The owner must already be represented by a decoding entry for
+    /// its request to take effect. Callers should select the replacement after
+    /// removing a disconnected viewer, then this method will re-negotiate once.
+    pub fn set_shared_policy_viewer(viewer_id: Option<i32>) {
+        let changed = {
+            let mut owner = SHARED_POLICY_VIEWER.lock().unwrap();
+            if *owner == viewer_id {
+                false
+            } else {
+                *owner = viewer_id;
+                true
+            }
+        };
+        if changed {
+            Self::update(EncodingUpdate::Check);
+        }
+    }
+
     pub fn set_resource_mode(requested: ResourceMode) {
         {
             *REQUESTED_RESOURCE_MODE.lock().unwrap() = requested;
@@ -1147,8 +1208,13 @@ impl Encoder {
 
         let auto_codec = auto_codec_for_resource_mode(usable, resource_mode);
 
+        let shared_policy_viewer = *SHARED_POLICY_VIEWER.lock().unwrap();
         let text_profile = av1_useable
-            && all_request_text_profile(decodings.keys(), &TEXT_PROFILE_PEERS.lock().unwrap());
+            && text_profile_for_shared_viewer(
+                &decodings,
+                &TEXT_PROFILE_PEERS.lock().unwrap(),
+                shared_policy_viewer,
+            );
         TEXT_PROFILE_ACTIVE.store(text_profile, Ordering::Relaxed);
         let host_default = preference_from_codec_option(&Config::get_option(
             hbb_common::config::keys::OPTION_ENCODER_CODEC_PREFERENCE,
@@ -1157,7 +1223,15 @@ impl Encoder {
             PreferCodec::AV1
         } else {
             available_encoding_profile(
-                preferred_codec_for_resource_mode(&decodings, usable, host_default, resource_mode),
+                preferred_codec_for_shared_viewer(
+                    &decodings,
+                    usable,
+                    host_default,
+                    resource_mode,
+                    shared_policy_viewer,
+                    h264_hq_useable,
+                    h265_hq_useable,
+                ),
                 h264_hq_useable,
                 h265_hq_useable,
             )
@@ -1204,7 +1278,7 @@ impl Encoder {
         }
     }
 
-    /// Every connection asks for the Text profile and can decode AV1: software AV1.
+    /// Whether the shared encoder is running the Text profile.
     #[inline]
     pub fn text_profile_active() -> bool {
         TEXT_PROFILE_ACTIVE.load(Ordering::Relaxed)
@@ -1312,9 +1386,16 @@ impl Encoder {
             return false;
         }
         let decodings = PEER_DECODINGS.lock().unwrap().clone();
-        let prefer_i444 = decodings
-            .iter()
-            .all(|d| d.1.prefer_chroma == Chroma::I444.into());
+        let shared_policy_viewer = *SHARED_POLICY_VIEWER.lock().unwrap();
+        let prefer_i444 = if let Some(id) = shared_policy_viewer {
+            decodings
+                .get(&id)
+                .is_some_and(|decoding| decoding.prefer_chroma == Chroma::I444.into())
+        } else {
+            decodings
+                .iter()
+                .all(|d| d.1.prefer_chroma == Chroma::I444.into())
+        };
         let i444_useable = match config {
             EncoderCfg::VPX(vpx) => match vpx.codec {
                 VpxVideoCodecId::VP8 => false,
@@ -2761,6 +2842,123 @@ mod tests {
     }
 
     #[test]
+    fn shared_policy_viewer_preference_is_selected_after_all_peer_intersection() {
+        let peers = decodings(&[PreferCodec::H264, PreferCodec::AV1]);
+        assert_eq!(
+            preferred_codec_for_shared_viewer(
+                &peers,
+                all_usable_codecs(),
+                PreferCodec::Auto,
+                ResourceMode::Normal,
+                Some(1),
+                true,
+                true,
+            ),
+            PreferCodec::AV1
+        );
+        assert_eq!(
+            preferred_codec_for_shared_viewer(
+                &peers,
+                all_usable_codecs(),
+                PreferCodec::Auto,
+                ResourceMode::Normal,
+                Some(0),
+                true,
+                true,
+            ),
+            PreferCodec::H264
+        );
+    }
+
+    #[test]
+    fn shared_policy_auto_uses_host_default_instead_of_another_viewers_request() {
+        let peers = decodings(&[PreferCodec::H264, PreferCodec::Auto]);
+        assert_eq!(
+            available_encoding_profile(
+                preferred_codec_for_shared_viewer(
+                    &peers,
+                    all_usable_codecs(),
+                    PreferCodec::VP9,
+                    ResourceMode::Normal,
+                    Some(1),
+                    true,
+                    true,
+                ),
+                true,
+                true,
+            ),
+            PreferCodec::VP9
+        );
+    }
+
+    #[test]
+    fn shared_policy_preserves_common_high_quality_request() {
+        let peers = decodings(&[PreferCodec::H264_HQ, PreferCodec::Auto]);
+        assert_eq!(
+            available_encoding_profile(
+                preferred_codec_for_shared_viewer(
+                    &peers,
+                    all_usable_codecs(),
+                    PreferCodec::Auto,
+                    ResourceMode::Normal,
+                    Some(0),
+                    true,
+                    true,
+                ),
+                true,
+                true,
+            ),
+            PreferCodec::H264_HQ
+        );
+    }
+
+    #[test]
+    fn shared_policy_viewer_falls_back_when_its_codec_is_not_common() {
+        let peers = decodings(&[PreferCodec::H264, PreferCodec::AV1]);
+        let only_av1 = UsableCodecs {
+            vp8: false,
+            vp9: false,
+            av1: true,
+            h264: false,
+            h265: false,
+        };
+        assert_eq!(
+            preferred_codec_for_shared_viewer(
+                &peers,
+                only_av1,
+                PreferCodec::H264,
+                ResourceMode::Normal,
+                Some(0),
+                false,
+                false,
+            ),
+            PreferCodec::Auto
+        );
+        assert_eq!(
+            preferred_codec_for_shared_viewer(
+                &peers,
+                all_usable_codecs(),
+                PreferCodec::H264,
+                ResourceMode::MinimizeGpu,
+                Some(1),
+                true,
+                true,
+            ),
+            PreferCodec::VP8
+        );
+    }
+
+    #[test]
+    fn shared_policy_text_request_restores_previous_owner() {
+        let peers = decodings(&[PreferCodec::Auto, PreferCodec::Auto]);
+        let text = HashSet::from([1]);
+        assert!(!text_profile_for_shared_viewer(&peers, &text, None));
+        assert!(text_profile_for_shared_viewer(&peers, &text, Some(1)));
+        assert!(!text_profile_for_shared_viewer(&peers, &text, Some(0)));
+        assert!(!text_profile_for_shared_viewer(&peers, &text, Some(99)));
+    }
+
+    #[test]
     fn minimize_gpu_admits_software_only_and_orders_vp8_before_vp9() {
         assert_eq!(
             decoder_backend_order_for_resource_mode(true, 0, ResourceMode::MinimizeGpu),
@@ -2924,6 +3122,10 @@ mod tests {
     fn resource_mode_change_recomputes_codec_and_disables_i444() {
         let _state_guard = CODEC_STATE_TEST_LOCK.lock().unwrap();
         let previous_mode = *REQUESTED_RESOURCE_MODE.lock().unwrap();
+        let previous_text_profile = Encoder::text_profile_active();
+        let configured_mode =
+            ResourceMode::from_config(&Config::get_option(OPTION_HOST_RESOURCE_MODE));
+        let av1_allowed = !disable_av1();
         let previous_decodings = PEER_DECODINGS.lock().unwrap().clone();
         let previous_format = *ENCODE_CODEC_FORMAT.lock().unwrap();
         let previous_preference = *ENCODE_CODEC_PREFERENCE.lock().unwrap();
@@ -2937,8 +3139,10 @@ mod tests {
                 SupportedDecoding {
                     ability_vp8: 1,
                     ability_vp9: 1,
+                    ability_av1: i32::from(av1_allowed),
                     i444: Some(CodecAbility {
                         vp9: true,
+                        av1: av1_allowed,
                         ..Default::default()
                     })
                     .into(),
@@ -2948,21 +3152,46 @@ mod tests {
             );
         }
         *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
+        let vp9_config = EncoderCfg::VPX(VpxEncoderConfig {
+            width: 320,
+            height: 240,
+            quality: 1.0,
+            fps: 30,
+            codec: VpxVideoCodecId::VP9,
+            keyframe_interval: None,
+        });
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Encoder::set_resource_mode(ResourceMode::MinimizeGpu);
             assert_eq!(Encoder::negotiated_codec(), CodecFormat::VP8);
-            assert!(!Encoder::use_i444(&EncoderCfg::VPX(VpxEncoderConfig {
-                width: 320,
-                height: 240,
-                quality: 1.0,
-                fps: 30,
-                codec: VpxVideoCodecId::VP9,
-                keyframe_interval: None,
-            })));
+            assert!(!Encoder::usable_encoding().unwrap().av1);
+            assert!(!Encoder::use_i444(&vp9_config));
+
+            // The capability advertisement must recover each time the host
+            // leaves Minimize GPU. This is the state the connection sends to
+            // a viewer after the resource-mode switch.
+            for mode in [
+                ResourceMode::LowPower,
+                ResourceMode::Normal,
+                ResourceMode::MinimizeGpu,
+                ResourceMode::Normal,
+            ] {
+                Encoder::set_resource_mode(mode);
+                let usable = Encoder::usable_encoding().unwrap();
+                let effective_mode = configured_mode.strongest(mode);
+                assert_eq!(
+                    usable.av1,
+                    av1_allowed && effective_mode != ResourceMode::MinimizeGpu
+                );
+                assert_eq!(
+                    Encoder::use_i444(&vp9_config),
+                    effective_mode != ResourceMode::MinimizeGpu
+                );
+            }
         }));
 
         *REQUESTED_RESOURCE_MODE.lock().unwrap() = previous_mode;
+        TEXT_PROFILE_ACTIVE.store(previous_text_profile, Ordering::Relaxed);
         *PEER_DECODINGS.lock().unwrap() = previous_decodings;
         *ENCODE_CODEC_FORMAT.lock().unwrap() = previous_format;
         *ENCODE_CODEC_PREFERENCE.lock().unwrap() = previous_preference;

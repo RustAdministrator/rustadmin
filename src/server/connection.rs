@@ -92,6 +92,7 @@ const SERVER_VIDEO_LATEST_KEY_FALLBACK: u64 = 1 << 63;
 #[cfg(feature = "quic-transport")]
 const QUIC_COVERING_KEYFRAME_MAX_AGE_US: u64 = 250_000;
 const SERVER_CLOSE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+const SHARED_VIEWER_CLOSE_REASON: &str = "Closed manually by another viewer";
 const MOVIE_MODE_HOST_CAPABLE: bool = true;
 const TEXT_MODE_HOST_CAPABLE: bool = true;
 
@@ -486,6 +487,45 @@ struct InputMouse {
 struct KeyboardInputReceiveState {
     epoch: u64,
     last_sequence: u64,
+}
+
+#[derive(Default)]
+struct SharedVideoIntent {
+    decoder_preferences: Option<(i32, i32)>,
+    resource_mode: Option<hbb_common::resource_policy::ResourceMode>,
+}
+
+impl SharedVideoIntent {
+    fn claims_settings(&mut self, o: &OptionMessage, at_login: bool) -> bool {
+        // Older viewers resend the current host resource mode with visibility
+        // updates and send unmarked capability refreshes after login.
+        let mut changed = at_login;
+        if let Some(mode) =
+            hbb_common::resource_policy::ResourceMode::from_wire_update(o.resource_mode)
+        {
+            changed |= self.resource_mode.replace(mode) != Some(mode);
+        }
+        if let Some(decoding) = o.supported_decoding.as_ref() {
+            let preferences = (decoding.prefer.value(), decoding.prefer_chroma.value());
+            let previous = self.decoder_preferences.replace(preferences);
+            changed |= match o.claim_video_settings.enum_value_or(BoolOption::NotSet) {
+                BoolOption::Yes => true,
+                BoolOption::No => false,
+                BoolOption::NotSet => previous.is_some_and(|old| old != preferences),
+            };
+        }
+        changed
+            || VideoProfile::from_wire_update(o.video_profile).is_some()
+            || o.image_quality.enum_value().is_ok_and(|q| q != ImageQuality::NotSet)
+            || o.custom_image_quality > 0
+            || (super::video_qos::MIN_FPS..=super::video_qos::MAX_FPS)
+                .contains(&o.custom_fps.unsigned_abs())
+            || o.text_bitrate_kbps != 0
+            || o.text_grayscale.enum_value().is_ok_and(|v| v != BoolOption::NotSet)
+            || o.capture_backend
+                .enum_value()
+                .is_ok_and(|v| v != option_message::CaptureBackend::CaptureBackendNotSet)
+    }
 }
 
 enum MessageInput {
@@ -1997,6 +2037,7 @@ pub struct Connection {
     // handle input messages
     video_ack_required: bool,
     requested_video_profile: VideoProfile,
+    shared_video_intent: SharedVideoIntent,
     video_suspended: bool,
     effective_movie_mode: EffectiveMovieMode,
     server_audit_conn: String,
@@ -2033,6 +2074,11 @@ pub struct Connection {
     session_auth_kind: SessionAuthKind,
     file_remove_log_control: FileRemoveLogControl,
     last_supported_encoding: Option<SupportedEncoding>,
+    #[cfg(all(
+        feature = "hwcodec",
+        not(any(target_os = "android", target_os = "ios"))
+    ))]
+    last_hwcodec_capability_generation: Option<u64>,
     services_subed: bool,
     delayed_read_dir: Option<(String, bool)>,
     #[cfg(target_os = "macos")]
@@ -2231,6 +2277,8 @@ fn stream_misc_kind(misc: &Misc) -> &'static str {
         Some(misc::Union::SupportedEncoding(_)) => "Misc::SupportedEncoding",
         Some(misc::Union::SwitchDisplay(_)) => "Misc::SwitchDisplay",
         Some(misc::Union::StopService(_)) => "Misc::StopService",
+        Some(misc::Union::SharedViewers(_)) => "Misc::SharedViewers",
+        Some(misc::Union::DisconnectSharedViewer(_)) => "Misc::DisconnectSharedViewer",
         Some(_) => "Misc::Other",
         None => "Misc::None",
     }
@@ -2356,6 +2404,7 @@ impl Connection {
             input_pause: permission_prompt::InputPauseFlags::default(),
             video_ack_required: false,
             requested_video_profile: VideoProfile::Standard,
+            shared_video_intent: SharedVideoIntent::default(),
             video_suspended: false,
             effective_movie_mode: EffectiveMovieMode::Off,
             server_audit_conn: "".to_owned(),
@@ -2394,6 +2443,11 @@ impl Connection {
             session_auth_kind: SessionAuthKind::Unknown,
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
+            #[cfg(all(
+                feature = "hwcodec",
+                not(any(target_os = "android", target_os = "ios"))
+            ))]
+            last_hwcodec_capability_generation: None,
             services_subed: false,
             delayed_read_dir: None,
             #[cfg(target_os = "macos")]
@@ -2999,6 +3053,16 @@ impl Connection {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
+                        ipc::Data::Close => {
+                            conn.send_close_reason_no_retry(SHARED_VIEWER_CLOSE_REASON)
+                                .await;
+                            conn.on_close(
+                                "Disconnected manually by another viewer",
+                                false,
+                            )
+                            .await;
+                            break;
+                        }
                         #[cfg(all(target_os = "windows", feature = "flutter"))]
                         ipc::Data::PrinterData(data) => {
                             if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
@@ -3099,7 +3163,6 @@ impl Connection {
                         }
                     }
                     conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
-                    #[cfg(feature = "hwcodec")]
                     conn.update_supported_encoding();
                 }
                 _ = test_delay_timer.tick() => {
@@ -3114,9 +3177,11 @@ impl Connection {
                     }
                     // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
                     if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
-                        if conn.authorized && conn.requested_video_profile == VideoProfile::Movie {
-                            conn.refresh_effective_movie_mode();
-                        }
+                        let shared_profile = if conn.authorized && matches!(conn.current_conn_type(), AuthConnType::Remote | AuthConnType::ViewCamera) {
+                            conn.refresh_effective_movie_mode()
+                        } else {
+                            conn.requested_video_profile
+                        };
                         conn.last_test_delay = Some(Instant::now());
                         // Before login the peer gets the round-trip figure only;
                         // the pipeline details are for an authorized session.
@@ -3183,7 +3248,7 @@ impl Connection {
                                     effective_video_profile: conn
                                         .effective_movie_mode
                                         .effective_profile_label(
-                                            conn.requested_video_profile,
+                                            shared_profile,
                                             scrap::codec::Encoder::text_profile_active(),
                                         )
                                         .to_owned(),
@@ -3197,7 +3262,7 @@ impl Connection {
                                         "none" => String::new(),
                                         reason => reason.to_owned(),
                                     },
-                                    movie_playout_delay_ms: if conn.requested_video_profile
+                                    movie_playout_delay_ms: if shared_profile
                                         == VideoProfile::Movie
                                     {
                                         MOVIE_PLAYOUT_DELAY_MS
@@ -4488,6 +4553,7 @@ impl Connection {
             self.session_key(),
             self.session_auth_kind,
             self.tx_from_authed.clone(),
+            self.inner.tx.clone(),
             self.lr.clone(),
         ));
         self.session_last_recv_time = SESSIONS
@@ -6013,18 +6079,33 @@ impl Connection {
         false
     }
 
-    fn refresh_effective_movie_mode(&mut self) {
+    fn refresh_effective_movie_mode(&mut self) -> VideoProfile {
         let transport_capable = self.movie_transport_capable();
         let feedback_capable = self
             .video_feedback_capable
             .load(std::sync::atomic::Ordering::Relaxed);
-        self.effective_movie_mode = match self.requested_video_profile {
+        let service = video_service::get_service_name(self.video_source(), self.display_idx);
+        let (profile, full_movie_mode) = {
+            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+            qos.user_movie_transport_capability(self.inner.id(), transport_capable);
+            (
+                qos.shared_requested_profile(&service)
+                    .unwrap_or(self.requested_video_profile),
+                qos.full_movie_mode(&service),
+            )
+        };
+        self.effective_movie_mode = match profile {
             VideoProfile::Standard | VideoProfile::Text => EffectiveMovieMode::Off,
-            VideoProfile::Movie if scrap::codec::host_resource_mode()
-                != hbb_common::resource_policy::ResourceMode::Normal => EffectiveMovieMode::ResourceLimited,
+            VideoProfile::Movie
+                if scrap::codec::host_resource_mode()
+                    != hbb_common::resource_policy::ResourceMode::Normal =>
+            {
+                EffectiveMovieMode::ResourceLimited
+            }
             VideoProfile::Movie if !MOVIE_MODE_HOST_CAPABLE => EffectiveMovieMode::UnsupportedPeer,
             VideoProfile::Movie if !feedback_capable => EffectiveMovieMode::ViewerOnly,
             VideoProfile::Movie if !transport_capable => EffectiveMovieMode::CompatibilityTransport,
+            VideoProfile::Movie if !full_movie_mode => EffectiveMovieMode::MixedSubscribers,
             VideoProfile::Movie => EffectiveMovieMode::Full,
         };
         #[cfg(feature = "quic-transport")]
@@ -6057,10 +6138,7 @@ impl Connection {
                 );
             }
         }
-        video_service::VIDEO_QOS
-            .lock()
-            .unwrap()
-            .user_movie_transport_capability(self.inner.id(), transport_capable);
+        profile
     }
 
     fn set_video_feedback_capability(&mut self, capable: bool) {
@@ -7175,6 +7253,15 @@ impl Connection {
                     _ => {}
                 },
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    Some(misc::Union::DisconnectSharedViewer(target_id)) => {
+                        let accepted = disconnect_shared_viewer(self.inner.id(), target_id);
+                        log::info!(
+                            "#{} shared viewer disconnect request: target={}, accepted={}",
+                            self.inner.id(),
+                            target_id,
+                            accepted
+                        );
+                    }
                     Some(misc::Union::SwitchDisplay(s)) => {
                         log::info!(
                             "#{} recv SwitchDisplay: display={}",
@@ -8342,142 +8429,48 @@ impl Connection {
 
     async fn update_options(&mut self, o: &OptionMessage, at_login: bool) {
         log::info!("Option update: {:?}", o);
-        let monitor_viewer = !self.view_camera && !self.terminal && self.file_transfer.is_none()
-            && self.port_forward_socket.is_none();
-        if monitor_viewer {
-            if let Some(mode) = hbb_common::resource_policy::ResourceMode::from_wire_update(o.resource_mode) {
-                if video_service::set_resource_mode_request(self.inner.id(), mode) {
-                    self.refresh_effective_movie_mode();
-                    self.refresh_monitor_video_services();
-                }
-            }
+        let kind = self.current_conn_type();
+        let desktop = self.authorized && kind == AuthConnType::Remote;
+        let video = desktop || (self.authorized && kind == AuthConnType::ViewCamera);
+        let id = self.inner.id();
+        if desktop {
             if let Ok(suspended) = o.video_suspended.enum_value() {
                 if suspended != BoolOption::NotSet {
                     self.set_video_suspended(suspended == BoolOption::Yes);
                 }
             }
         }
-        if let Ok(q) = o.image_quality.enum_value() {
-            let image_quality;
-            if let ImageQuality::NotSet = q {
-                if o.custom_image_quality > 0 {
-                    image_quality = o.custom_image_quality;
-                } else {
-                    image_quality = -1;
-                }
-            } else {
-                image_quality = q.value();
+        if video {
+            if let Some(decoding) = o.supported_decoding.as_ref() {
+                self.set_video_feedback_capability(decoding.video_feedback);
+                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(
+                    id, decoding.clone(),
+                ));
             }
-            if image_quality > 0 {
-                let mut video_qos = video_service::VIDEO_QOS.lock().unwrap();
-                if q == ImageQuality::NotSet {
-                    video_qos.user_image_quality(self.inner.id(), image_quality);
-                } else {
-                    video_qos.user_preset_image_quality(self.inner.id(), image_quality);
-                }
-            }
-        }
-        if o.custom_fps != 0 {
-            let fps = o.custom_fps.checked_abs().unwrap_or(i32::MAX) as u32;
-            let mut video_qos = video_service::VIDEO_QOS.lock().unwrap();
-            if o.custom_fps < 0 {
-                log::info!(
-                    "custom_fps fixed request received: user_id={}, fps={}, wire={}",
-                    self.inner.id(),
-                    fps,
-                    o.custom_fps
-                );
-                video_qos.user_fixed_fps(self.inner.id(), fps);
-            } else {
-                log::info!(
-                    "custom_fps adaptive request received: user_id={}, fps={}, wire={}",
-                    self.inner.id(),
-                    fps,
-                    o.custom_fps
-                );
-                video_qos.user_custom_fps(self.inner.id(), fps);
-            }
-        }
-        if let Ok(backend) = o.capture_backend.enum_value() {
-            // Only a remote-desktop viewer picks how the screen is captured, and
-            // the video services restart only when the host-wide choice changed.
-            let action = if self.view_camera || self.terminal || self.file_transfer.is_some() {
-                video_service::CaptureBackendAction::Ignore
-            } else {
-                video_service::capture_backend_action(at_login, backend)
-            };
-            if video_service::apply_capture_backend_action(self.inner.id(), action) {
-                log::info!(
-                    "#{} capture backend request {:?} changed the preference",
-                    self.inner.id(),
-                    action
-                );
-                self.refresh_monitor_video_services();
-            }
-        }
-        if let Some(q) = o.supported_decoding.clone().take() {
-            log::info!(
-                "#{} supported_decoding update: h264={}, h265={}, vp9={}, av1={}, video_feedback={}, prefer={:?}",
-                self.inner.id(),
-                q.ability_h264,
-                q.ability_h265,
-                q.ability_vp9,
-                q.ability_av1,
-                q.video_feedback,
-                q.prefer.enum_value_or(PreferCodec::Auto)
-            );
-            self.set_video_feedback_capability(q.video_feedback);
-            scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));
-            log::info!(
-                "#{} diag negotiated codec after update: codec={:?}, usable={:?}",
-                self.inner.id(),
-                scrap::codec::Encoder::negotiated_codec(),
-                scrap::codec::Encoder::usable_encoding()
-            );
-        }
-        if let Some(profile) = VideoProfile::from_wire_update(o.video_profile) {
-            if profile != self.requested_video_profile {
+            let profile = VideoProfile::from_wire_update(o.video_profile);
+            let profile_changed = profile.is_some_and(|p| p != self.requested_video_profile);
+            if let Some(profile) = profile {
                 self.requested_video_profile = profile;
+                scrap::codec::Encoder::set_text_profile(id, profile == VideoProfile::Text);
+            }
+            let claimed = desktop && self.shared_video_intent.claims_settings(o, at_login);
+            if claimed {
+                if video_service::apply_shared_video_options(id, o) {
+                    self.refresh_monitor_video_services();
+                }
+            } else if !desktop {
                 video_service::VIDEO_QOS
                     .lock()
                     .unwrap()
-                    .user_video_profile(self.inner.id(), profile);
-                // The Text profile picks the codec (software AV1) for all connections.
-                scrap::codec::Encoder::set_text_profile(
-                    self.inner.id(),
-                    profile == VideoProfile::Text,
-                );
+                    .apply_connection_options(id, o);
+            }
+            if profile_changed {
                 scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
-                self.refresh_effective_movie_mode();
-                log::info!(
-                    "#{} video profile update: requested={}, effective={}, fallback={}",
-                    self.inner.id(),
-                    profile.config_value(),
-                    self.effective_movie_mode.profile_label(),
-                    self.effective_movie_mode.fallback_reason()
-                );
                 self.refresh_video_display(None);
             }
-        }
-        let text_grayscale = o
-            .text_grayscale
-            .enum_value()
-            .ok()
-            .filter(|value| *value != BoolOption::NotSet)
-            .map(|value| value == BoolOption::Yes);
-        let text_bitrate_kbps = (o.text_bitrate_kbps != 0).then_some(o.text_bitrate_kbps);
-        if text_grayscale.is_some() || text_bitrate_kbps.is_some() {
-            log::info!(
-                "#{} text profile options: grayscale={:?}, bitrate_kbps={:?}",
-                self.inner.id(),
-                text_grayscale,
-                text_bitrate_kbps
-            );
-            video_service::VIDEO_QOS.lock().unwrap().user_text_options(
-                self.inner.id(),
-                text_grayscale,
-                text_bitrate_kbps,
-            );
+            if claimed || profile_changed {
+                self.refresh_effective_movie_mode();
+            }
         }
         if let Ok(q) = o.lock_after_session_end.enum_value() {
             if q != BoolOption::NotSet {
@@ -8857,14 +8850,6 @@ impl Connection {
             return;
         }
         self.closed = true;
-        if video_service::clear_resource_mode_request(self.inner.id()) {
-            self.refresh_monitor_video_services();
-        }
-        // This viewer's capture-backend choice goes with it; the next most
-        // recent one (or Auto) applies again.
-        if video_service::withdraw_capture_backend_request(self.inner.id()) {
-            self.refresh_monitor_video_services();
-        }
         #[cfg(feature = "quic-transport")]
         self.stream
             .begin_quic_teardown(b"rustadmin connection closing");
@@ -9432,11 +9417,25 @@ impl Connection {
             .map(|t| t.0 = Instant::now());
     }
 
-    #[cfg(feature = "hwcodec")]
     fn update_supported_encoding(&mut self) {
         let Some(last) = &self.last_supported_encoding else {
             return;
         };
+        #[cfg(all(
+            feature = "hwcodec",
+            not(any(target_os = "android", target_os = "ios"))
+        ))]
+        if (self.is_authed_remote_conn() || self.is_authed_view_camera_conn())
+            && scrap::codec::host_resource_mode().hardware_allowed()
+        {
+            // A host started in Minimize GPU may have skipped its initial probe.
+            scrap::hwcodec::ensure_local_hwcodec_config();
+            let generation = scrap::hwcodec::HwCodecConfig::capability_generation();
+            if self.last_hwcodec_capability_generation != Some(generation) {
+                self.last_hwcodec_capability_generation = Some(generation);
+                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Check);
+            }
+        }
         let usable = scrap::codec::Encoder::usable_encoding();
         let Some(usable) = usable else {
             return;
@@ -10171,6 +10170,15 @@ impl Default for PortableState {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        if self.authed_conn_id.as_ref().is_some_and(|conn| {
+            matches!(conn.conn_type(), AuthConnType::Remote | AuthConnType::ViewCamera)
+        }) {
+            let id = self.inner.id();
+            scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(id));
+            if video_service::remove_shared_video_options(id) {
+                self.refresh_monitor_video_services();
+            }
+        }
         self.revoke_remote_input_authorization();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
@@ -10340,7 +10348,14 @@ pub struct AuthedConn {
     pub conn_type: AuthConnType,
     pub session_key: SessionKey,
     pub auth_kind: SessionAuthKind,
+    /// The per-connection input queue paired with `rx_from_authed` in the
+    /// target server loop. This is not the connection-manager/UI queue.
     pub sender: mpsc::UnboundedSender<Data>,
+    /// A bounded, control-free label captured at authorization time. This is
+    /// the device name for new clients and the legacy account name otherwise.
+    pub viewer_name: String,
+    /// The stream output queue used for roster updates.
+    pub wire_sender: Option<Sender>,
     pub printer: bool,
 }
 
@@ -10360,6 +10375,116 @@ pub fn should_block_rustadmin_gui_for_active_sessions() -> bool {
             .filter(|c| c.conn_type == AuthConnType::Remote)
             .map(|c| c.auth_kind),
     )
+}
+
+const SHARED_VIEWER_NAME_MAX_BYTES: usize = 80;
+
+fn bounded_shared_viewer_name(value: &str) -> String {
+    let mut name = String::with_capacity(value.len().min(SHARED_VIEWER_NAME_MAX_BYTES));
+    for ch in value.chars() {
+        if ch.is_control() {
+            continue;
+        }
+        let size = ch.len_utf8();
+        if name.len() + size > SHARED_VIEWER_NAME_MAX_BYTES {
+            break;
+        }
+        name.push(ch);
+    }
+    name
+}
+
+fn shared_viewer_label(device_name: &str, session_name: &str, conn_id: i32) -> String {
+    for label in [device_name, session_name] {
+        let name = bounded_shared_viewer_name(label.trim());
+        if !name.trim().is_empty() {
+            return name;
+        }
+    }
+    format!("Viewer #{conn_id}")
+}
+
+fn shared_viewer_message(self_id: i32, can_disconnect: bool, viewers: &[&AuthedConn]) -> Message {
+    let mut shared_viewers = SharedViewers {
+        self_id,
+        can_disconnect,
+        viewers: Vec::with_capacity(viewers.len()),
+        ..Default::default()
+    };
+    for connection in viewers.iter() {
+        shared_viewers.viewers.push(SharedViewer {
+            id: connection.conn_id,
+            name: connection.viewer_name.clone(),
+            ..Default::default()
+        });
+    }
+    let mut misc = Misc::new();
+    misc.set_shared_viewers(shared_viewers);
+    let mut message = Message::new();
+    message.set_misc(misc);
+    message
+}
+
+fn broadcast_shared_viewers_for(connections: &[AuthedConn]) {
+    let mut viewers = connections
+        .iter()
+        .filter(|connection| connection.conn_type == AuthConnType::Remote)
+        .collect::<Vec<_>>();
+    viewers.sort_by_key(|connection| connection.conn_id);
+    for connection in viewers.iter() {
+        let Some(sender) = connection.wire_sender.as_ref() else {
+            continue;
+        };
+        let message = shared_viewer_message(
+            connection.conn_id,
+            connection.auth_kind.is_unattended_access(),
+            &viewers,
+        );
+        allow_err!(sender.send((Instant::now(), Arc::new(message))));
+    }
+}
+
+fn broadcast_shared_viewers() {
+    // Keep the lock through the nonblocking sends so concurrent join/drop events cannot
+    // enqueue an older snapshot after a newer one.
+    // The new Misc oneof field is optional on the wire; old peers skip it as unknown.
+    let connections = AUTHED_CONNS.lock().unwrap();
+    broadcast_shared_viewers_for(&connections);
+}
+
+fn disconnect_shared_viewer(requester_id: i32, target_id: i32) -> bool {
+    let connections = AUTHED_CONNS.lock().unwrap();
+    let Some(sender) = shared_viewer_disconnect_sender(&connections, requester_id, target_id)
+    else {
+        return false;
+    };
+    // The send is nonblocking and stays under the registry lock, so a target
+    // cannot become stale between authorization and queueing the close.
+    sender.send(ipc::Data::Close).is_ok()
+}
+
+fn shared_viewer_disconnect_sender(
+    connections: &[AuthedConn],
+    requester_id: i32,
+    target_id: i32,
+) -> Option<mpsc::UnboundedSender<Data>> {
+    if requester_id == target_id {
+        return None;
+    }
+    let requester_allowed = connections.iter().any(|connection| {
+        connection.conn_id == requester_id
+            && connection.conn_type == AuthConnType::Remote
+            && connection.auth_kind.is_unattended_access()
+    });
+    if !requester_allowed {
+        return None;
+    }
+    connections
+        .iter()
+        .find(|connection| {
+            connection.conn_id == target_id && connection.conn_type == AuthConnType::Remote
+        })
+        .map(|connection| connection.sender.clone())
 }
 
 mod raii {
@@ -10393,8 +10518,10 @@ mod raii {
             session_key: SessionKey,
             auth_kind: SessionAuthKind,
             sender: mpsc::UnboundedSender<Data>,
+            wire_sender: Option<Sender>,
             lr: LoginRequest,
         ) -> Self {
+            let viewer_name = shared_viewer_label(&lr.device_name, &session_key.name, conn_id);
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
                 && lr.my_platform == hbb_common::whoami::Platform::Windows.to_string();
@@ -10404,8 +10531,13 @@ mod raii {
                 session_key,
                 auth_kind,
                 sender,
+                viewer_name,
+                wire_sender,
                 printer,
             });
+            if conn_type == AuthConnType::Remote {
+                broadcast_shared_viewers();
+            }
             Self::check_wake_lock();
             use std::sync::Once;
             static _ONCE: Once = Once::new();
@@ -10542,18 +10674,13 @@ mod raii {
 
     impl Drop for AuthedConnID {
         fn drop(&mut self) {
-            if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
-                video_service::clear_resource_mode_request(self.0);
-                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
-                video_service::VIDEO_QOS
-                    .lock()
-                    .unwrap()
-                    .on_connection_close(self.0);
-            }
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
             AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
+            if self.1 == AuthConnType::Remote {
+                broadcast_shared_viewers();
+            }
             let remote_count = AUTHED_CONNS
                 .lock()
                 .unwrap()
@@ -10620,6 +10747,30 @@ mod raii {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[test]
+    fn shared_video_claims_ignore_visibility_audio_and_capability_refreshes() {
+        let mut intent = SharedVideoIntent::default();
+        let mut option = OptionMessage::new();
+        hbb_common::resource_policy::ResourceMode::Normal.write_option(&mut option);
+        option.supported_decoding = Some(SupportedDecoding::default()).into();
+        assert!(intent.claims_settings(&option, true));
+        option.video_suspended = BoolOption::Yes.into();
+        option.disable_audio = BoolOption::Yes.into();
+        assert!(!intent.claims_settings(&option, false));
+        option.supported_decoding.mut_or_insert_default().ability_av1 = 1;
+        assert!(!intent.claims_settings(&option, false));
+        option.supported_decoding.mut_or_insert_default().prefer = PreferCodec::H264.into();
+        assert!(intent.claims_settings(&option, false)); // Older viewer selected a codec.
+        option.claim_video_settings = BoolOption::No.into();
+        option.supported_decoding.mut_or_insert_default().prefer = PreferCodec::Auto.into();
+        assert!(!intent.claims_settings(&option, false)); // Local decoder policy changed.
+        option.claim_video_settings = BoolOption::Yes.into();
+        assert!(intent.claims_settings(&option, false)); // Explicitly chose Auto.
+        option = OptionMessage::new();
+        option.text_grayscale = BoolOption::No.into();
+        assert!(intent.claims_settings(&option, false));
+    }
 
     #[test]
     fn control_permissions_are_global_only_after_authorization() {
@@ -13212,6 +13363,266 @@ mod test {
             SessionAuthKind::UnattendedPassword,
             SessionAuthKind::OneTimePassword,
         ]));
+    }
+
+    fn test_authed_conn_with_wire(
+        conn_id: i32,
+        conn_type: AuthConnType,
+        auth_kind: SessionAuthKind,
+        peer_id: &str,
+        session_name: &str,
+        device_name: &str,
+    ) -> (
+        AuthedConn,
+        mpsc::UnboundedReceiver<Data>,
+        mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
+    ) {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (wire_sender, wire_receiver) = mpsc::unbounded_channel();
+        (
+            AuthedConn {
+                conn_id,
+                conn_type,
+                session_key: SessionKey {
+                    peer_id: peer_id.to_owned(),
+                    name: session_name.to_owned(),
+                    session_id: conn_id as u64,
+                },
+                auth_kind,
+                sender,
+                viewer_name: shared_viewer_label(device_name, session_name, conn_id),
+                wire_sender: Some(wire_sender),
+                printer: false,
+            },
+            receiver,
+            wire_receiver,
+        )
+    }
+
+    fn test_authed_conn_with_device_name(
+        conn_id: i32,
+        conn_type: AuthConnType,
+        auth_kind: SessionAuthKind,
+        peer_id: &str,
+        session_name: &str,
+        device_name: &str,
+    ) -> (AuthedConn, mpsc::UnboundedReceiver<Data>) {
+        let (connection, receiver, _wire_receiver) = test_authed_conn_with_wire(
+            conn_id,
+            conn_type,
+            auth_kind,
+            peer_id,
+            session_name,
+            device_name,
+        );
+        (connection, receiver)
+    }
+
+    fn test_authed_conn(
+        conn_id: i32,
+        conn_type: AuthConnType,
+        auth_kind: SessionAuthKind,
+        peer_id: &str,
+        name: &str,
+    ) -> (AuthedConn, mpsc::UnboundedReceiver<Data>) {
+        test_authed_conn_with_device_name(conn_id, conn_type, auth_kind, peer_id, name, name)
+    }
+
+    fn receive_shared_viewers(
+        receiver: &mut mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
+    ) -> SharedViewers {
+        let (_, message) = receiver.try_recv().expect("recipient has a roster update");
+        match message.union.as_ref() {
+            Some(message::Union::Misc(misc)) => match misc.union.as_ref() {
+                Some(misc::Union::SharedViewers(viewers)) => viewers.clone(),
+                other => panic!("expected SharedViewers, got {other:?}"),
+            },
+            other => panic!("expected Misc, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shared_viewer_broadcast_filters_orders_and_personalizes_registered_sessions() {
+        let (admin, _admin_rx, mut admin_wire_rx) = test_authed_conn_with_wire(
+            42,
+            AuthConnType::Remote,
+            SessionAuthKind::UnattendedPassword,
+            "admin-id",
+            "Alice",
+            "Admin Mac",
+        );
+        let (support, _support_rx, mut support_wire_rx) = test_authed_conn_with_wire(
+            8,
+            AuthConnType::Remote,
+            SessionAuthKind::ClickApproval,
+            "support-id",
+            "Bob",
+            "Support Mac",
+        );
+        let (otp, _otp_rx, mut otp_wire_rx) = test_authed_conn_with_wire(
+            4,
+            AuthConnType::Remote,
+            SessionAuthKind::OneTimePassword,
+            "otp-id",
+            "",
+            "",
+        );
+        let (file, _file_rx, mut file_wire_rx) = test_authed_conn_with_wire(
+            2,
+            AuthConnType::FileTransfer,
+            SessionAuthKind::UnattendedPassword,
+            "file-id",
+            "File transfer",
+            "File transfer",
+        );
+        let (camera, _camera_rx, mut camera_wire_rx) = test_authed_conn_with_wire(
+            3,
+            AuthConnType::ViewCamera,
+            SessionAuthKind::UnattendedPassword,
+            "camera-id",
+            "Camera",
+            "Camera",
+        );
+        let connections = vec![admin, file, support, camera, otp];
+        broadcast_shared_viewers_for(&connections);
+
+        let support_roster = receive_shared_viewers(&mut support_wire_rx);
+        assert_eq!(support_roster.self_id, 8);
+        assert!(!support_roster.can_disconnect);
+        assert_eq!(
+            support_roster
+                .viewers
+                .iter()
+                .map(|viewer| (viewer.id, viewer.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(4, "Viewer #4"), (8, "Support Mac"), (42, "Admin Mac")]
+        );
+
+        let admin_roster = receive_shared_viewers(&mut admin_wire_rx);
+        assert_eq!(admin_roster.self_id, 42);
+        assert!(admin_roster.can_disconnect);
+        let otp_roster = receive_shared_viewers(&mut otp_wire_rx);
+        assert_eq!(otp_roster.self_id, 4);
+        assert!(!otp_roster.can_disconnect);
+        assert!(file_wire_rx.try_recv().is_err());
+        assert!(camera_wire_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn shared_viewer_broadcast_updates_after_a_viewer_leaves() {
+        let (admin, _admin_rx, mut admin_wire_rx) = test_authed_conn_with_wire(
+            10,
+            AuthConnType::Remote,
+            SessionAuthKind::UnattendedPassword,
+            "admin",
+            "Admin",
+            "Admin",
+        );
+        let (first, _first_rx, mut first_wire_rx) = test_authed_conn_with_wire(
+            20,
+            AuthConnType::Remote,
+            SessionAuthKind::OneTimePassword,
+            "first",
+            "First",
+            "First",
+        );
+        let (second, _second_rx, mut second_wire_rx) = test_authed_conn_with_wire(
+            30,
+            AuthConnType::Remote,
+            SessionAuthKind::ClickApproval,
+            "second",
+            "Second",
+            "Second",
+        );
+
+        let mut connections = vec![admin, first, second];
+        broadcast_shared_viewers_for(&connections);
+        assert_eq!(receive_shared_viewers(&mut admin_wire_rx).viewers.len(), 3);
+        assert_eq!(receive_shared_viewers(&mut first_wire_rx).viewers.len(), 3);
+        assert_eq!(receive_shared_viewers(&mut second_wire_rx).viewers.len(), 3);
+
+        let removed = connections.remove(1);
+        drop(removed);
+        broadcast_shared_viewers_for(&connections);
+        let after = receive_shared_viewers(&mut admin_wire_rx);
+        assert_eq!(
+            after
+                .viewers
+                .iter()
+                .map(|viewer| viewer.id)
+                .collect::<Vec<_>>(),
+            vec![10, 30]
+        );
+        assert_eq!(receive_shared_viewers(&mut second_wire_rx).self_id, 30);
+        assert!(first_wire_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn shared_viewer_disconnect_requires_unattended_requester_and_targets_real_server_channel() {
+        let (admin, _admin_rx) = test_authed_conn(
+            10,
+            AuthConnType::Remote,
+            SessionAuthKind::UnattendedPassword,
+            "admin",
+            "Admin",
+        );
+        let (click, mut click_rx) = test_authed_conn(
+            20,
+            AuthConnType::Remote,
+            SessionAuthKind::ClickApproval,
+            "click",
+            "Click",
+        );
+        let (otp, _otp_rx) = test_authed_conn(
+            30,
+            AuthConnType::Remote,
+            SessionAuthKind::OneTimePassword,
+            "otp",
+            "OTP",
+        );
+        let (file, _file_rx) = test_authed_conn(
+            40,
+            AuthConnType::FileTransfer,
+            SessionAuthKind::UnattendedPassword,
+            "file",
+            "File",
+        );
+        let connections = vec![admin, click, otp, file];
+
+        let target_sender = shared_viewer_disconnect_sender(&connections, 10, 20)
+            .expect("unattended remote requester may close another remote viewer");
+        target_sender
+            .send(ipc::Data::Close)
+            .expect("the target server loop is still receiving");
+        assert!(matches!(click_rx.try_recv(), Ok(ipc::Data::Close)));
+
+        assert!(shared_viewer_disconnect_sender(&connections, 20, 10).is_none());
+        assert!(shared_viewer_disconnect_sender(&connections, 30, 10).is_none());
+        assert!(shared_viewer_disconnect_sender(&connections, 10, 10).is_none());
+        assert!(shared_viewer_disconnect_sender(&connections, 10, 999).is_none());
+        assert!(shared_viewer_disconnect_sender(&connections, 10, 40).is_none());
+    }
+
+    #[test]
+    fn shared_viewer_close_reason_is_not_retryable() {
+        assert!(!crate::client::check_if_retry(
+            "error",
+            "Connection Error",
+            SHARED_VIEWER_CLOSE_REASON,
+            false,
+        ));
+    }
+
+    #[test]
+    fn shared_viewer_label_prefers_device_name_and_has_safe_fallbacks() {
+        assert_eq!(shared_viewer_label("Mac\nMini", "Alice", 7), "MacMini");
+        assert_eq!(shared_viewer_label("", "Alice", 7), "Alice");
+        assert_eq!(shared_viewer_label("\u{7}", " Alice ", 7), "Alice");
+        assert_eq!(shared_viewer_label("\n", "", 7), "Viewer #7");
+
+        let long_name = "x".repeat(SHARED_VIEWER_NAME_MAX_BYTES + 10);
+        let label = shared_viewer_label(&long_name, "Alice", 7);
+        assert_eq!(label.len(), SHARED_VIEWER_NAME_MAX_BYTES);
     }
 }
 

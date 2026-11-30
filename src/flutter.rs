@@ -1144,6 +1144,34 @@ mod display_intent_tests {
     }
 
     #[test]
+    fn shared_viewer_actions_expire_with_the_connection_generation() {
+        let handler = FlutterHandler::default();
+        let roster = super::SharedViewers {
+            self_id: 42,
+            can_disconnect: true,
+            ..Default::default()
+        };
+        handler.begin_connection_runtime(1);
+        handler.update_shared_viewers(1, roster.clone());
+        assert!(handler.shared_viewers_event.read().unwrap().is_none());
+
+        handler.authorize_connection_runtime(1);
+        handler.update_shared_viewers(1, roster.clone());
+        assert_eq!(
+            handler.shared_viewers_event.read().unwrap().as_ref(),
+            Some(&super::shared_viewers_event(&roster)),
+        );
+        handler.begin_connection_runtime(2);
+        handler.authorize_connection_runtime(2);
+        handler.update_shared_viewers(1, roster.clone());
+        assert!(handler.shared_viewers_event.read().unwrap().is_none());
+
+        handler.update_shared_viewers(2, roster);
+        handler.end_connection_runtime(2);
+        assert!(handler.shared_viewers_event.read().unwrap().is_none());
+    }
+
+    #[test]
     fn ending_screen_authority_hides_cached_pixels_and_clears_every_binding() {
         let handler = FlutterHandler::default();
         handler.begin_connection_runtime(1);
@@ -1452,6 +1480,7 @@ pub struct FlutterHandler {
     connection_generation: Arc<AtomicUsize>,
     // Held through native render submission; revocation cannot race a submit.
     screen_authority: Arc<RwLock<crate::client::screen_authority::ScreenViewAuthority>>,
+    shared_viewers_event: Arc<RwLock<Option<String>>>,
     display_rgbas: Arc<RwLock<HashMap<usize, RgbaData>>>,
     peer_info: Arc<RwLock<PeerInfo>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1466,6 +1495,7 @@ impl Default for FlutterHandler {
             display_intent_reducer: Default::default(),
             connection_generation: Default::default(),
             screen_authority: Default::default(),
+            shared_viewers_event: Default::default(),
             display_rgbas: Default::default(),
             peer_info: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1998,6 +2028,20 @@ fn emit_screen_authority(
     }
 }
 
+fn shared_viewers_event(roster: &SharedViewers) -> String {
+    let viewers: Vec<_> = roster
+        .viewers
+        .iter()
+        .map(|viewer| json!({"id": viewer.id, "name": viewer.name}))
+        .collect();
+    let data = json!({
+        "self_id": roster.self_id,
+        "can_disconnect": roster.can_disconnect,
+        "viewers": viewers,
+    });
+    json!({"name": "shared_viewers", "data": data.to_string()}).to_string()
+}
+
 impl FlutterHandler {
     fn update_screen_authority(
         &self,
@@ -2009,6 +2053,8 @@ impl FlutterHandler {
         }
         self.connection_generation
             .store(authority.connection_generation as usize, Ordering::Release);
+        let clear_roster =
+            !authority.allowed && self.shared_viewers_event.write().unwrap().take().is_some();
         // Outstanding RGBA allocations stay leased until Dart calls next_rgba.
         // Generation checks hide them without recycling a buffer being decoded.
         for handler in self.session_handlers.write().unwrap().values_mut() {
@@ -2017,6 +2063,11 @@ impl FlutterHandler {
             #[cfg(all(target_os = "android", feature = "mediacodec"))]
             handler.texture_notified.write().unwrap().clear();
             emit_screen_authority(&handler.event_stream, *authority);
+            if clear_roster {
+                if let Some(stream) = &handler.event_stream {
+                    stream.add(EventToUI::Event(shared_viewers_event(&SharedViewers::new())));
+                }
+            }
         }
     }
 
@@ -2264,6 +2315,24 @@ impl InvokeUiSession for FlutterHandler {
 
     fn set_permission(&self, name: &str, value: bool) {
         self.push_event("permission", &[(name, &value.to_string())], &[]);
+    }
+
+    fn update_codec_capabilities(&self) {
+        self.push_event::<&str>("update_codec_capabilities", &[], &[]);
+    }
+
+    fn update_shared_viewers(&self, round: u32, roster: SharedViewers) {
+        let authority = self.screen_authority.read().unwrap();
+        if !authority.allowed || authority.connection_generation != round {
+            return;
+        }
+        let mut cached = self.shared_viewers_event.write().unwrap();
+        let event = cached.insert(shared_viewers_event(&roster));
+        for view in self.session_handlers.read().unwrap().values() {
+            if let Some(stream) = &view.event_stream {
+                stream.add(EventToUI::Event(event.clone()));
+            }
+        }
     }
 
     // unused in flutter
@@ -3517,6 +3586,7 @@ fn session_start_with_display_intent(
             .then(|| usize::try_from(peer.current_display).ok())
             .flatten();
         let authority = s.screen_authority.read().unwrap();
+        let roster = s.shared_viewers_event.read().unwrap();
         let mut handlers = s.session_handlers.write().unwrap();
         if let Some(h) = handlers.get_mut(session_id) {
             try_send_close_event(&h.event_stream);
@@ -3530,8 +3600,12 @@ fn session_start_with_display_intent(
             h.event_stream_generation = h.event_stream_generation.saturating_add(1).max(1);
             h.event_stream = Some(event_stream);
             emit_screen_authority(&h.event_stream, *authority);
+            if let (Some(stream), Some(event)) = (&h.event_stream, roster.as_ref()) {
+                stream.add(EventToUI::Event(event.clone()));
+            }
             let effects = s.ui_handler.reconcile_view_intent(&handlers);
             drop(handlers);
+            drop(roster);
             drop(authority);
             drop(peer);
             started = Some((s, effects));

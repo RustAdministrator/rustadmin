@@ -103,6 +103,7 @@ enum SessionSignal {
   voiceCallStarted,
   voiceCallIncoming,
   exitRelativeMouseMode,
+  codecCapabilitiesChanged,
 }
 
 final class SessionSignalEvent extends SessionEvent {
@@ -634,6 +635,25 @@ final class MultipleWindowsSessionsEvent extends SessionEvent {
   final List<WindowsSessionValue> sessions;
 }
 
+final class SharedViewerValue {
+  const SharedViewerValue({required this.id, required this.name});
+
+  final int id;
+  final String name;
+}
+
+final class SharedViewersSessionEvent extends SessionEvent {
+  SharedViewersSessionEvent({
+    required this.selfId,
+    required this.canDisconnect,
+    required List<SharedViewerValue> viewers,
+  }) : viewers = List<SharedViewerValue>.unmodifiable(viewers);
+
+  final int selfId;
+  final bool canDisconnect;
+  final List<SharedViewerValue> viewers;
+}
+
 final class SessionClientValue {
   const SessionClientValue({
     required this.id,
@@ -995,6 +1015,7 @@ const typedSessionEventNames = <String>{
   'msgbox',
   'toast',
   'set_multiple_windows_session',
+  'shared_viewers',
   'add_connection',
   'update_voice_call_state',
   'on_client_remove',
@@ -1011,6 +1032,7 @@ const typedSessionEventNames = <String>{
   'update_block_input_state',
   'update_privacy_mode',
   'use_texture_render',
+  'update_codec_capabilities',
   'follow_current_display',
   'terminal_response',
   'job_progress',
@@ -1198,6 +1220,51 @@ SessionEvent? decodeTypedSessionEvent(Map<String, dynamic> event) {
               'invalid sessions',
             )
           : MultipleWindowsSessionsEvent(sessions);
+    case 'shared_viewers':
+      final payload = _decodeJsonObject(event['data']);
+      if (payload == null) {
+        return const InvalidSessionEvent('shared_viewers', 'invalid payload');
+      }
+      final selfId = _decodeInt(payload['self_id']);
+      final canDisconnect = _decodeBool(payload['can_disconnect']);
+      final rawViewers = payload['viewers'];
+      if (selfId == null ||
+          selfId < 0 ||
+          canDisconnect == null ||
+          rawViewers is! List) {
+        return const InvalidSessionEvent(
+          'shared_viewers',
+          'invalid viewer metadata',
+        );
+      }
+      final viewers = <SharedViewerValue>[];
+      final viewerIds = <int>{};
+      for (final raw in rawViewers) {
+        if (raw is! Map) {
+          return const InvalidSessionEvent('shared_viewers', 'invalid viewer');
+        }
+        final id = _decodeInt(raw['id']);
+        final name = raw['name'];
+        if (id == null ||
+            id < 0 ||
+            name is! String ||
+            name.isEmpty ||
+            name.length > 4096) {
+          return const InvalidSessionEvent('shared_viewers', 'invalid viewer');
+        }
+        if (!viewerIds.add(id)) {
+          return const InvalidSessionEvent('shared_viewers', 'duplicate viewer');
+        }
+        viewers.add(SharedViewerValue(id: id, name: name));
+      }
+      if (viewers.isNotEmpty && !viewerIds.contains(selfId)) {
+        return const InvalidSessionEvent('shared_viewers', 'missing self');
+      }
+      return SharedViewersSessionEvent(
+        selfId: selfId,
+        canDisconnect: canDisconnect,
+        viewers: viewers,
+      );
     case 'add_connection':
     case 'update_voice_call_state':
       final client = _decodeClientValue(event['client']);
@@ -1363,6 +1430,8 @@ SessionEvent? decodeTypedSessionEvent(Map<String, dynamic> event) {
       return value is! String
           ? const InvalidSessionEvent('use_texture_render', 'invalid value')
           : TextureRenderSessionEvent(value == 'Y');
+    case 'update_codec_capabilities':
+      return const SessionSignalEvent(SessionSignal.codecCapabilitiesChanged);
     case 'follow_current_display':
       if (!event.containsKey('display_idx')) {
         return const FollowCurrentDisplaySessionEvent(null);

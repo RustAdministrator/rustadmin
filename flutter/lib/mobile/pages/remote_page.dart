@@ -2058,7 +2058,6 @@ void showOptions(
     gFFI,
     openCustomDialog: false,
   );
-  List<TRadioMenu<String>> codecRadios = await toolbarCodec(context, id, gFFI);
   List<TRadioMenu<String>> captureBackendRadios = await toolbarCaptureBackend(
     gFFI,
   );
@@ -2294,11 +2293,18 @@ void showOptions(
                         )
                       : const SizedBox.shrink(),
                 ),
-                radioSection(
-                  'codec',
-                  codecRadios,
+                MobileRemoteRadioSection(
+                  id: 'codec',
+                  value: '',
+                  items: const [],
                   heading: Text(translate('Decoder')),
-                  honorEnabled: true,
+                  content: SessionDecoderMenuBuilder(
+                    key: ValueKey('codec-capabilities-${gFFI.sessionId}'),
+                    id: id,
+                    ffi: gFFI,
+                    builder: (context, codecRadios) =>
+                        DecoderRadioList(radios: codecRadios),
+                  ),
                 ),
                 radioSection(
                   'capture-backend',
