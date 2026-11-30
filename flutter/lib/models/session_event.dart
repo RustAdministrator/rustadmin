@@ -646,11 +646,13 @@ final class SharedViewersSessionEvent extends SessionEvent {
   SharedViewersSessionEvent({
     required this.selfId,
     required this.canDisconnect,
+    required this.supportsDisconnectOthers,
     required List<SharedViewerValue> viewers,
   }) : viewers = List<SharedViewerValue>.unmodifiable(viewers);
 
   final int selfId;
   final bool canDisconnect;
+  final bool supportsDisconnectOthers;
   final List<SharedViewerValue> viewers;
 }
 
@@ -1263,6 +1265,8 @@ SessionEvent? decodeTypedSessionEvent(Map<String, dynamic> event) {
       return SharedViewersSessionEvent(
         selfId: selfId,
         canDisconnect: canDisconnect,
+        supportsDisconnectOthers:
+            _decodeBool(payload['supports_disconnect_others']) ?? false,
         viewers: viewers,
       );
     case 'add_connection':

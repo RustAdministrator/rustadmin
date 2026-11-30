@@ -151,27 +151,23 @@ class CachedPeerData {
 }
 
 class SharedViewersModel extends ChangeNotifier {
-  List<SharedViewerValue> _viewers = const [];
-  int? _selfId;
-  bool _canDisconnect = false;
+  SharedViewersSessionEvent? _snapshot;
 
-  List<SharedViewerValue> get viewers => _viewers;
-  int? get selfId => _selfId;
-  bool get canDisconnect => _canDisconnect;
-  bool get isShared => _viewers.length > 1;
+  List<SharedViewerValue> get viewers => _snapshot?.viewers ?? const [];
+  int? get selfId => _snapshot?.selfId;
+  bool get canDisconnect => _snapshot?.canDisconnect ?? false;
+  bool get supportsDisconnectOthers =>
+      _snapshot?.supportsDisconnectOthers ?? false;
+  bool get isShared => viewers.length > 1;
 
   void apply(SharedViewersSessionEvent event) {
-    _viewers = event.viewers;
-    _selfId = event.selfId;
-    _canDisconnect = event.canDisconnect;
+    _snapshot = event;
     notifyListeners();
   }
 
   void clear() {
-    if (_viewers.isEmpty && _selfId == null && !_canDisconnect) return;
-    _viewers = const [];
-    _selfId = null;
-    _canDisconnect = false;
+    if (_snapshot == null) return;
+    _snapshot = null;
     notifyListeners();
   }
 }

@@ -3315,18 +3315,63 @@ class _SharedViewersMenu extends StatelessWidget {
 
   final FFI ffi;
 
-  void _disconnectViewer(int viewerId) {
-    final latest = ffi.ffiModel.sharedViewers;
-    final isLiveOther = latest.canDisconnect &&
-        viewerId != latest.selfId &&
-        latest.viewers.any((viewer) => viewer.id == viewerId);
-    if (!isLiveOther) return;
-    unawaited(
-      bind.sessionDisconnectSharedViewer(
+  Future<void> _confirmDisconnect(
+    int? selfId,
+    int epoch,
+    String title, {
+    int? viewerId,
+  }) async {
+    final roster = ffi.ffiModel.sharedViewers;
+    bool canDisconnect() =>
+        ffi.screenViewAuthority.accepts(epoch) &&
+        roster.canDisconnect &&
+        roster.selfId == selfId &&
+        roster.viewers.any((v) =>
+            v.id != selfId && (viewerId == null || v.id == viewerId));
+
+    if (!canDisconnect()) return;
+    final confirmed = await ffi.dialogManager.show<bool>((_, close, __) {
+      return AnimatedBuilder(
+        animation: roster,
+        builder: (context, _) {
+          final confirm = canDisconnect() ? () => close(true) : null;
+          return CustomAlertDialog(
+            title: Text(title),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (viewerId == null) ...[
+                  Text('${translate('Viewers to disconnect')} '
+                      '(${roster.viewers.where((v) => v.id != selfId).length})'),
+                  const SizedBox(height: 8),
+                ],
+                Text(translate('Your connection will stay open.')),
+              ],
+            ),
+            actions: [
+              dialogButton('Cancel', onPressed: () => close(false), isOutline: true),
+              dialogButton('Disconnect', onPressed: confirm),
+            ],
+            onSubmit: confirm,
+            onCancel: () => close(false),
+          );
+        },
+      );
+    });
+    if (confirmed != true || !canDisconnect()) return;
+    if (viewerId != null) {
+      await bind.sessionDisconnectSharedViewer(
         sessionId: ffi.sessionId,
         viewerId: viewerId,
-      ),
-    );
+      );
+    } else if (roster.supportsDisconnectOthers) {
+      await bind.sessionDisconnectOtherViewers(sessionId: ffi.sessionId);
+    } else {
+      // Hosts at revision 283 accept one viewer ID per command.
+      await Future.wait(roster.viewers.where((v) => v.id != selfId).map((v) =>
+          bind.sessionDisconnectSharedViewer(sessionId: ffi.sessionId, viewerId: v.id)));
+    }
   }
 
   Widget _viewerLabel(String name, bool isSelf) {
@@ -3345,6 +3390,8 @@ class _SharedViewersMenu extends StatelessWidget {
   }
 
   List<Widget> _menuChildren(SharedViewersModel state) {
+    final selfId = state.selfId;
+    final epoch = ffi.screenViewAuthority.epoch;
     final children = <Widget>[
       MenuButton(
         child: Text(
@@ -3361,12 +3408,10 @@ class _SharedViewersMenu extends StatelessWidget {
     }
     for (final viewer in state.viewers) {
       final isSelf = viewer.id == state.selfId;
-      final label = _viewerLabel(
-        duplicateNames.contains(viewer.name)
-            ? '${viewer.name} (#${viewer.id})'
-            : viewer.name,
-        isSelf,
-      );
+      final viewerLabel = duplicateNames.contains(viewer.name)
+          ? '${viewer.name} (#${viewer.id})'
+          : viewer.name;
+      final label = _viewerLabel(viewerLabel, isSelf);
       if (isSelf || !state.canDisconnect) {
         children.add(MenuButton(child: label, onPressed: null));
         continue;
@@ -3377,13 +3422,32 @@ class _SharedViewersMenu extends StatelessWidget {
           child: label,
           menuChildren: [
             MenuButton(
-              child: Text(translate('Disconnect Other')),
+              child: Text(translate('Disconnect')),
               ffi: ffi,
-              onPressed: () => _disconnectViewer(viewer.id),
+              onPressed: () => unawaited(
+                _confirmDisconnect(
+                  selfId,
+                  epoch,
+                  translate('Disconnect {}?').replaceFirst('{}', viewerLabel),
+                  viewerId: viewer.id,
+                ),
+              ),
             ),
           ],
         ),
       );
+    }
+    if (state.canDisconnect && state.isShared) {
+      children.add(const Divider());
+      children.add(MenuButton(
+        child: Text(translate('Disconnect Other')),
+        ffi: ffi,
+        onPressed: () => unawaited(_confirmDisconnect(
+          selfId,
+          epoch,
+          translate('Disconnect all other viewers?'),
+        )),
+      ));
     }
     return children;
   }

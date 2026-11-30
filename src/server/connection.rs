@@ -2279,6 +2279,7 @@ fn stream_misc_kind(misc: &Misc) -> &'static str {
         Some(misc::Union::StopService(_)) => "Misc::StopService",
         Some(misc::Union::SharedViewers(_)) => "Misc::SharedViewers",
         Some(misc::Union::DisconnectSharedViewer(_)) => "Misc::DisconnectSharedViewer",
+        Some(misc::Union::DisconnectOtherViewers(_)) => "Misc::DisconnectOtherViewers",
         Some(_) => "Misc::Other",
         None => "Misc::None",
     }
@@ -7253,6 +7254,14 @@ impl Connection {
                     _ => {}
                 },
                 Some(message::Union::Misc(misc)) => match misc.union {
+                    Some(misc::Union::DisconnectOtherViewers(true)) => {
+                        let queued = disconnect_other_shared_viewers(self.inner.id());
+                        log::info!(
+                            "#{} shared viewer disconnect-all request: queued={}",
+                            self.inner.id(),
+                            queued
+                        );
+                    }
                     Some(misc::Union::DisconnectSharedViewer(target_id)) => {
                         let accepted = disconnect_shared_viewer(self.inner.id(), target_id);
                         log::info!(
@@ -10408,6 +10417,7 @@ fn shared_viewer_message(self_id: i32, can_disconnect: bool, viewers: &[&AuthedC
     let mut shared_viewers = SharedViewers {
         self_id,
         can_disconnect,
+        supports_disconnect_others: true,
         viewers: Vec::with_capacity(viewers.len()),
         ..Default::default()
     };
@@ -10454,37 +10464,35 @@ fn broadcast_shared_viewers() {
 
 fn disconnect_shared_viewer(requester_id: i32, target_id: i32) -> bool {
     let connections = AUTHED_CONNS.lock().unwrap();
-    let Some(sender) = shared_viewer_disconnect_sender(&connections, requester_id, target_id)
-    else {
-        return false;
-    };
-    // The send is nonblocking and stays under the registry lock, so a target
-    // cannot become stale between authorization and queueing the close.
-    sender.send(ipc::Data::Close).is_ok()
+    queue_shared_viewer_disconnects(&connections, requester_id, Some(target_id)) == 1
 }
 
-fn shared_viewer_disconnect_sender(
+fn disconnect_other_shared_viewers(requester_id: i32) -> usize {
+    let connections = AUTHED_CONNS.lock().unwrap();
+    queue_shared_viewer_disconnects(&connections, requester_id, None)
+}
+
+fn queue_shared_viewer_disconnects(
     connections: &[AuthedConn],
     requester_id: i32,
-    target_id: i32,
-) -> Option<mpsc::UnboundedSender<Data>> {
-    if requester_id == target_id {
-        return None;
-    }
+    target_id: Option<i32>,
+) -> usize {
     let requester_allowed = connections.iter().any(|connection| {
         connection.conn_id == requester_id
             && connection.conn_type == AuthConnType::Remote
             && connection.auth_kind.is_unattended_access()
     });
     if !requester_allowed {
-        return None;
+        return 0;
     }
     connections
         .iter()
-        .find(|connection| {
-            connection.conn_id == target_id && connection.conn_type == AuthConnType::Remote
+        .filter(|connection| {
+            connection.conn_id != requester_id && connection.conn_type == AuthConnType::Remote
         })
-        .map(|connection| connection.sender.clone())
+        .filter(|connection| target_id.map_or(true, |target| connection.conn_id == target))
+        .filter(|connection| connection.sender.send(ipc::Data::Close).is_ok())
+        .count()
 }
 
 mod raii {
@@ -13501,6 +13509,7 @@ mod test {
         let admin_roster = receive_shared_viewers(&mut admin_wire_rx);
         assert_eq!(admin_roster.self_id, 42);
         assert!(admin_roster.can_disconnect);
+        assert!(admin_roster.supports_disconnect_others);
         let otp_roster = receive_shared_viewers(&mut otp_wire_rx);
         assert_eq!(otp_roster.self_id, 4);
         assert!(!otp_roster.can_disconnect);
@@ -13589,18 +13598,91 @@ mod test {
         );
         let connections = vec![admin, click, otp, file];
 
-        let target_sender = shared_viewer_disconnect_sender(&connections, 10, 20)
-            .expect("unattended remote requester may close another remote viewer");
-        target_sender
-            .send(ipc::Data::Close)
-            .expect("the target server loop is still receiving");
+        assert_eq!(
+            queue_shared_viewer_disconnects(&connections, 10, Some(20)),
+            1,
+            "unattended remote requester may close another remote viewer"
+        );
         assert!(matches!(click_rx.try_recv(), Ok(ipc::Data::Close)));
 
-        assert!(shared_viewer_disconnect_sender(&connections, 20, 10).is_none());
-        assert!(shared_viewer_disconnect_sender(&connections, 30, 10).is_none());
-        assert!(shared_viewer_disconnect_sender(&connections, 10, 10).is_none());
-        assert!(shared_viewer_disconnect_sender(&connections, 10, 999).is_none());
-        assert!(shared_viewer_disconnect_sender(&connections, 10, 40).is_none());
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 20, Some(10)), 0);
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 30, Some(10)), 0);
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 10, Some(10)), 0);
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 10, Some(999)), 0);
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 10, Some(40)), 0);
+    }
+
+    #[test]
+    fn shared_viewer_disconnect_other_targets_all_remote_viewers_and_excludes_requester() {
+        let (admin, mut admin_rx) = test_authed_conn(
+            10,
+            AuthConnType::Remote,
+            SessionAuthKind::UnattendedPassword,
+            "admin",
+            "Admin",
+        );
+        let (first, mut first_rx) = test_authed_conn(
+            20,
+            AuthConnType::Remote,
+            SessionAuthKind::OneTimePassword,
+            "first",
+            "First",
+        );
+        let (second, mut second_rx) = test_authed_conn(
+            30,
+            AuthConnType::Remote,
+            SessionAuthKind::ClickApproval,
+            "second",
+            "Second",
+        );
+        let (camera, mut camera_rx) = test_authed_conn(
+            40,
+            AuthConnType::ViewCamera,
+            SessionAuthKind::UnattendedPassword,
+            "camera",
+            "Camera",
+        );
+        let connections = vec![admin, first, second, camera];
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 10, None), 2);
+        assert!(matches!(first_rx.try_recv(), Ok(ipc::Data::Close)));
+        assert!(matches!(second_rx.try_recv(), Ok(ipc::Data::Close)));
+        assert!(admin_rx.try_recv().is_err());
+        assert!(camera_rx.try_recv().is_err());
+
+        // Only an unattended remote requester can issue the bulk operation.
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 20, None), 0);
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 999, None), 0);
+        // The target list is evaluated from the live registry and never includes self.
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 10, None), 2);
+    }
+
+    #[test]
+    fn shared_viewer_disconnect_other_continues_after_a_stale_target() {
+        let (admin, _admin_rx) = test_authed_conn(
+            10,
+            AuthConnType::Remote,
+            SessionAuthKind::UnattendedPassword,
+            "admin",
+            "Admin",
+        );
+        let (stale, stale_rx) = test_authed_conn(
+            20,
+            AuthConnType::Remote,
+            SessionAuthKind::OneTimePassword,
+            "stale",
+            "Stale",
+        );
+        drop(stale_rx);
+        let (live, mut live_rx) = test_authed_conn(
+            30,
+            AuthConnType::Remote,
+            SessionAuthKind::ClickApproval,
+            "live",
+            "Live",
+        );
+        let connections = vec![admin, stale, live];
+        assert_eq!(queue_shared_viewer_disconnects(&connections, 10, None), 1);
+        assert!(matches!(live_rx.try_recv(), Ok(ipc::Data::Close)));
     }
 
     #[test]

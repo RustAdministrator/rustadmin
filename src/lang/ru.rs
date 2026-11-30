@@ -853,7 +853,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The connection manager failed to start on the remote computer", "На удалённом компьютере не запустился менеджер подключений"),
         ("Connected viewers", "Подключённые устройства"),
         ("This connection", "Это подключение"),
-        ("Disconnect Other", "Отключить это устройство"),
+        ("Disconnect Other", "Отключить всех остальных"),
+        ("Disconnect {}?", "Отключить {}?"),
+        ("Disconnect all other viewers?", "Отключить все остальные подключения?"),
+        ("Viewers to disconnect", "Подключений для отключения"),
+        ("Your connection will stay open.", "Ваше подключение останется активным."),
         ("Closed manually by another viewer", "Соединение завершено с другого подключённого устройства"),
     ].iter().cloned().collect();
 }

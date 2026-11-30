@@ -83,6 +83,7 @@ pub(crate) fn classify(msg: &Message) -> ScopeClass {
             Some(misc::Union::AudioFormat(_)) => Audio,
             Some(misc::Union::ElevationRequest(_))
             | Some(misc::Union::DisconnectSharedViewer(_))
+            | Some(misc::Union::DisconnectOtherViewers(_))
             | Some(misc::Union::ToggleVirtualDisplay(_))
             | Some(misc::Union::TogglePrivacyMode(_))
             | Some(misc::Union::ChangeResolution(_))
@@ -233,6 +234,21 @@ mod tests {
         for message in &all {
             assert_eq!(decide(AuthConnType::Remote, message), ScopeDecision::Permit);
         }
+    }
+
+    #[test]
+    fn shared_viewer_disconnect_commands_are_platform_control() {
+        assert_eq!(
+            classify(&misc_msg(misc::Union::DisconnectOtherViewers(true))),
+            ScopeClass::PlatformControl
+        );
+        assert_eq!(
+            decide(
+                AuthConnType::FileTransfer,
+                &misc_msg(misc::Union::DisconnectOtherViewers(true))
+            ),
+            ScopeDecision::Violation("platform control")
+        );
     }
 
     #[test]

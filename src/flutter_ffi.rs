@@ -565,6 +565,12 @@ pub fn session_disconnect_shared_viewer(session_id: SessionID, viewer_id: i32) {
     }
 }
 
+pub fn session_disconnect_other_viewers(session_id: SessionID) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.disconnect_other_viewers();
+    }
+}
+
 pub fn session_toggle_privacy_mode(session_id: SessionID, impl_key: String, on: bool) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.toggle_privacy_mode(impl_key, on);

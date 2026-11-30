@@ -37,6 +37,7 @@ class _TestRustadminImpl implements Rustadmin {
   final codecPreferenceWrites = <String>[];
   int codecPreferenceChanges = 0;
   final sharedViewerCommands = <int>[];
+  final sharedViewerBulkCommands = <SessionID>[];
   String alternativeCodecs = '{}';
   Completer<String>? alternativeCodecsResponse;
 
@@ -140,6 +141,11 @@ class _TestRustadminImpl implements Rustadmin {
       sharedViewerCommands.add(invocation.namedArguments[#viewerId] as int);
       return Future<void>.value();
     }
+    if (name == #sessionDisconnectOtherViewers) {
+      sharedViewerBulkCommands
+          .add(invocation.namedArguments[#sessionId] as SessionID);
+      return Future<void>.value();
+    }
     if (name == #sessionToggleOption) {
       final value = invocation.namedArguments[#value] as String?;
       if (value == 'show-quality-monitor') {
@@ -177,6 +183,7 @@ Widget _resourceToolbar(
     ..vertical.value = vertical;
   if (pinned) unawaited(state.setPin(true));
   return MaterialApp(
+    navigatorKey: globalKey,
     theme: MyTheme.lightTheme,
     home: Scaffold(
       body: MultiProvider(
@@ -224,6 +231,7 @@ void main() {
     testImpl.codecPreferenceWrites.clear();
     testImpl.codecPreferenceChanges = 0;
     testImpl.sharedViewerCommands.clear();
+    testImpl.sharedViewerBulkCommands.clear();
     testImpl.alternativeCodecs = '{}';
     testImpl.alternativeCodecsResponse = null;
   });
@@ -509,8 +517,13 @@ void main() {
 
       await tester.tap(find.text('MacBook (#17)'));
       await tester.pumpAndSettle();
-      expect(find.text('Disconnect Other'), findsOneWidget);
-      await tester.tap(find.text('Disconnect Other'));
+      expect(find.text('Disconnect'), findsOneWidget);
+      await tester.tap(find.text('Disconnect'));
+      await tester.pumpAndSettle();
+      expect(find.text('Disconnect MacBook (#17)?'), findsOneWidget);
+      expect(find.text('Your connection will stay open.'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Disconnect'));
       await tester.pumpAndSettle();
       expect(testImpl.sharedViewerCommands, [17]);
 
@@ -571,7 +584,7 @@ void main() {
           {'id': 17, 'name': 'MacBook'},
         ],
       );
-      final action = find.text('Disconnect Other');
+      final action = find.text('Disconnect');
       if (action.evaluate().isNotEmpty) {
         await tester.tap(action);
         await tester.pumpAndSettle();
@@ -580,6 +593,181 @@ void main() {
 
       await applySnapshot(canDisconnect: false, viewers: []);
       expect(find.byTooltip('Connected viewers'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'shared viewer menu confirms bulk disconnect and refreshes its roster',
+    (tester) async {
+      const peerId = 'toolbar-shared-viewers-bulk-peer';
+      initSharedStates(peerId);
+      addTearDown(() => removeSharedStates(peerId));
+      testImpl.toolbarDragY = '0.5';
+      addTearDown(() => testImpl.toolbarDragY = '');
+      final ffi = FFI(null)..id = peerId;
+      addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+      addTearDown(ffi.dialogManager.dismissAll);
+      await tester.pumpWidget(
+        _resourceToolbar(ffi, vertical: false, pinned: true),
+      );
+      await tester.pumpAndSettle();
+
+      final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+      Future<void> applySnapshot(List<Map<String, Object>> viewers) async {
+        await listener({
+          'name': 'shared_viewers',
+          'data': jsonEncode({
+            'self_id': 12,
+            'can_disconnect': true,
+            'supports_disconnect_others': true,
+            'viewers': viewers,
+          }),
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await applySnapshot([
+        {'id': 12, 'name': 'Home PC'},
+        {'id': 17, 'name': 'MacBook'},
+      ]);
+      await tester.tap(find.byTooltip('Connected viewers'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disconnect Other'));
+      await tester.pumpAndSettle();
+      expect(find.text('Disconnect all other viewers?'), findsOneWidget);
+      expect(find.text('Viewers to disconnect (1)'), findsOneWidget);
+      expect(find.text('Your connection will stay open.'), findsOneWidget);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(testImpl.sharedViewerBulkCommands, isEmpty);
+      expect(testImpl.sharedViewerCommands, isEmpty);
+
+      // An unrelated viewer can join while the confirmation is open. The
+      // command must still apply to the current session, not the old menu.
+      await tester.tap(find.byTooltip('Connected viewers'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disconnect Other'));
+      await tester.pumpAndSettle();
+      await applySnapshot([
+        {'id': 12, 'name': 'Home PC'},
+        {'id': 17, 'name': 'MacBook'},
+        {'id': 21, 'name': 'Office PC'},
+      ]);
+      expect(find.text('Disconnect all other viewers?'), findsOneWidget);
+      expect(find.text('Viewers to disconnect (2)'), findsOneWidget);
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Disconnect'));
+      await tester.pumpAndSettle();
+      expect(testImpl.sharedViewerBulkCommands, [ffi.sessionId]);
+      expect(testImpl.sharedViewerCommands, isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'shared viewer confirmation disables after the selected viewer leaves',
+    (tester) async {
+      const peerId = 'toolbar-shared-viewers-target-left-peer';
+      initSharedStates(peerId);
+      addTearDown(() => removeSharedStates(peerId));
+      testImpl.toolbarDragY = '0.5';
+      addTearDown(() => testImpl.toolbarDragY = '');
+      final ffi = FFI(null)..id = peerId;
+      addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+      addTearDown(ffi.dialogManager.dismissAll);
+      await tester.pumpWidget(
+        _resourceToolbar(ffi, vertical: false, pinned: true),
+      );
+      await tester.pumpAndSettle();
+
+      final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+      Future<void> applySnapshot(List<Map<String, Object>> viewers) async {
+        await listener({
+          'name': 'shared_viewers',
+          'data': jsonEncode({
+            'self_id': 12,
+            'can_disconnect': true,
+            'viewers': viewers,
+          }),
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await applySnapshot([
+        {'id': 12, 'name': 'Home PC'},
+        {'id': 17, 'name': 'MacBook'},
+      ]);
+      await tester.tap(find.byTooltip('Connected viewers'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('MacBook'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disconnect'));
+      await tester.pumpAndSettle();
+      expect(find.text('Disconnect MacBook?'), findsOneWidget);
+
+      await applySnapshot([
+        {'id': 12, 'name': 'Home PC'},
+      ]);
+      final confirmButton = find.widgetWithText(ElevatedButton, 'Disconnect');
+      expect(tester.widget<ElevatedButton>(confirmButton).onPressed, isNull);
+      await tester.tap(confirmButton);
+      await tester.pumpAndSettle();
+      expect(testImpl.sharedViewerCommands, isEmpty);
+      expect(testImpl.sharedViewerBulkCommands, isEmpty);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
+  testWidgets(
+    'shared viewer menu falls back to targeted disconnects on old hosts',
+    (tester) async {
+      const peerId = 'toolbar-shared-viewers-legacy-peer';
+      initSharedStates(peerId);
+      addTearDown(() => removeSharedStates(peerId));
+      testImpl.toolbarDragY = '0.5';
+      addTearDown(() => testImpl.toolbarDragY = '');
+      final ffi = FFI(null)..id = peerId;
+      addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+      addTearDown(ffi.dialogManager.dismissAll);
+      await tester.pumpWidget(
+        _resourceToolbar(ffi, vertical: false, pinned: true),
+      );
+      await tester.pumpAndSettle();
+
+      final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+      await listener({
+        'name': 'shared_viewers',
+        'data': jsonEncode({
+          'self_id': 12,
+          'can_disconnect': true,
+          'supports_disconnect_others': false,
+          'viewers': [
+            {'id': 12, 'name': 'Home PC'},
+            {'id': 17, 'name': 'MacBook'},
+            {'id': 21, 'name': 'Office PC'},
+          ],
+        }),
+      });
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Connected viewers'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Disconnect Other'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Disconnect'));
+      await tester.pumpAndSettle();
+
+      expect(testImpl.sharedViewerBulkCommands, isEmpty);
+      expect(testImpl.sharedViewerCommands, containsAll(<int>[17, 21]));
+      expect(testImpl.sharedViewerCommands, hasLength(2));
+
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     },

@@ -2037,6 +2037,7 @@ fn shared_viewers_event(roster: &SharedViewers) -> String {
     let data = json!({
         "self_id": roster.self_id,
         "can_disconnect": roster.can_disconnect,
+        "supports_disconnect_others": roster.supports_disconnect_others,
         "viewers": viewers,
     });
     json!({"name": "shared_viewers", "data": data.to_string()}).to_string()

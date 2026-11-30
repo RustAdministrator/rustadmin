@@ -285,6 +285,11 @@ class RustadminImpl {
     throw UnimplementedError("sessionDisconnectSharedViewer");
   }
 
+  Future<void> sessionDisconnectOtherViewers(
+      {required UuidValue sessionId, dynamic hint}) {
+    throw UnimplementedError("sessionDisconnectOtherViewers");
+  }
+
   Future<void> sessionRequestPermission(
       {required UuidValue sessionId, required String name, dynamic hint}) {
     throw UnimplementedError("sessionRequestPermission");

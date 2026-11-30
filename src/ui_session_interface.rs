@@ -627,6 +627,14 @@ impl<T: InvokeUiSession> Session<T> {
         self.send(Data::Message(msg));
     }
 
+    pub fn disconnect_other_viewers(&self) {
+        let mut misc = Misc::new();
+        misc.set_disconnect_other_viewers(true);
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(Data::Message(msg));
+    }
+
     pub fn request_permission(&self, name: String) {
         let mut request_id = hbb_common::rand::random::<u64>();
         if request_id == 0 {

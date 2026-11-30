@@ -35,6 +35,7 @@ void main() {
       'data': jsonEncode({
         'self_id': 12,
         'can_disconnect': true,
+        'supports_disconnect_others': true,
         'viewers': [
           {'id': 12, 'name': 'Home PC'},
           {'id': 17, 'name': 'MacBook'},
@@ -46,6 +47,7 @@ void main() {
     final snapshot = event! as SharedViewersSessionEvent;
     expect(snapshot.selfId, 12);
     expect(snapshot.canDisconnect, isTrue);
+    expect(snapshot.supportsDisconnectOthers, isTrue);
     expect(snapshot.viewers.map((viewer) => viewer.name), [
       'Home PC',
       'MacBook',
@@ -63,7 +65,9 @@ void main() {
     });
 
     expect(event, isA<SharedViewersSessionEvent>());
-    expect((event! as SharedViewersSessionEvent).viewers, isEmpty);
+    final snapshot = event! as SharedViewersSessionEvent;
+    expect(snapshot.viewers, isEmpty);
+    expect(snapshot.supportsDisconnectOthers, isFalse);
   });
 
   test('rejects malformed shared viewer members and duplicate ids', () {

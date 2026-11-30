@@ -765,7 +765,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Hide toolbar when keyboard is shown", "キーボード表示中はツールバーを隠す"),
         ("Connected viewers", "接続中の端末"),
         ("This connection", "この接続"),
-        ("Disconnect Other", "この端末を切断"),
+        ("Disconnect Other", "他の端末をすべて切断"),
+        ("Disconnect {}?", "{} を切断しますか？"),
+        ("Disconnect all other viewers?", "他の端末をすべて切断しますか？"),
+        ("Viewers to disconnect", "切断対象の端末数"),
+        ("Your connection will stay open.", "この端末の接続は維持されます。"),
         ("Closed manually by another viewer", "別の接続端末によって切断されました"),
     ].iter().cloned().collect();
 }

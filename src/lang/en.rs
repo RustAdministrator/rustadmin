@@ -396,6 +396,10 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Connected viewers", "Connected viewers"),
         ("This connection", "This connection"),
         ("Disconnect Other", "Disconnect Other"),
+        ("Disconnect {}?", "Disconnect {}?"),
+        ("Disconnect all other viewers?", "Disconnect all other viewers?"),
+        ("Viewers to disconnect", "Viewers to disconnect"),
+        ("Your connection will stay open.", "Your connection will stay open."),
         ("Closed manually by another viewer", "Closed manually by another viewer"),
     ].iter().cloned().collect();
 }
