@@ -24,6 +24,19 @@ fn map_err<E: ToString>(err: E) -> io::Error {
     }
 }
 
+fn map_display_error(err: Box<dyn std::error::Error>) -> io::Error {
+    if let Some(timeout) = err
+        .downcast_ref::<dbus::Error>()
+        .and_then(pipewire::portal_timeout)
+    {
+        return timeout;
+    }
+    match err.downcast::<io::Error>() {
+        Ok(err) => *err,
+        Err(err) => map_err(err),
+    }
+}
+
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
         let r = display.0.recorder(false).map_err(map_err)?;
@@ -73,7 +86,7 @@ impl Display {
 
     pub fn all() -> io::Result<Vec<Display>> {
         Ok(pipewire::get_capturables()
-            .map_err(map_err)?
+            .map_err(map_display_error)?
             .drain(..)
             .map(|x| Display(x))
             .collect())

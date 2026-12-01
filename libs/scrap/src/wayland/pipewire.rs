@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::error::Error;
+use std::io;
 use std::os::unix::io::AsRawFd;
 use std::process::Command;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
-    Arc, Mutex,
+    mpsc, Arc, Mutex,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, error, trace, warn};
 
 use dbus::{
@@ -483,11 +484,24 @@ impl Drop for PipeWireRecorder {
     }
 }
 
+fn portal_response_result(code: u32) -> io::Result<()> {
+    match code {
+        0 => Ok(()),
+        1 => Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Screen sharing was cancelled on the remote desktop.",
+        )),
+        _ => Err(io::Error::other(
+            "The desktop portal could not start screen sharing.",
+        )),
+    }
+}
+
 fn handle_response<F>(
     conn: &SyncConnection,
     path: dbus::Path<'static>,
     mut f: F,
-    failure_out: Arc<AtomicBool>,
+    failure_out: mpsc::Sender<io::Error>,
 ) -> Result<dbus::channel::Token, dbus::Error>
 where
     F: FnMut(
@@ -505,26 +519,35 @@ where
     m.sender = Some("org.freedesktop.portal.Desktop".into());
     m.interface = Some("org.freedesktop.portal.Request".into());
     conn.add_match(m, move |r: OrgFreedesktopPortalRequestResponse, c, m| {
-        debug!("Response from DBus: response: {:?}, message: {:?}", r, m);
-        match r.response {
-            0 => {}
-            1 => {
-                warn!("DBus response: User cancelled interaction.");
-                failure_out.store(true, Ordering::SeqCst);
-                return true;
-            }
-            c => {
-                warn!("DBus response: Unknown error, code: {}.", c);
-                failure_out.store(true, Ordering::SeqCst);
-                return true;
-            }
-        }
-        if let Err(err) = f(r, c, m) {
-            warn!("Error requesting screen capture via dbus: {}", err);
-            failure_out.store(true, Ordering::SeqCst);
+        // Start replies can contain a restore token. Only log the response code.
+        debug!("Desktop portal response code: {}", r.response);
+        if let Err(err) = portal_response_result(r.response) {
+            let _ = failure_out.send(err);
+        } else if let Err(err) = f(r, c, m) {
+            warn!("Error requesting screen capture via D-Bus: {}", err);
+            let error = err
+                .downcast_ref::<dbus::Error>()
+                .and_then(portal_timeout)
+                .unwrap_or_else(|| {
+                    io::Error::other("The desktop portal could not start screen sharing.")
+                });
+            let _ = failure_out.send(error);
         }
         true
     })
+}
+
+pub const PORTAL_NO_REPLY: &str =
+    "The Wayland desktop portal did not respond. Try connecting again.";
+
+pub(crate) fn portal_timeout(err: &dbus::Error) -> Option<io::Error> {
+    matches!(
+        err.name(),
+        Some("org.freedesktop.DBus.Error.NoReply"
+            | "org.freedesktop.DBus.Error.Timeout"
+            | "org.freedesktop.DBus.Error.TimedOut")
+    )
+    .then(|| io::Error::new(io::ErrorKind::TimedOut, PORTAL_NO_REPLY))
 }
 
 pub fn get_portal(conn: &SyncConnection) -> Proxy<&SyncConnection> {
@@ -648,8 +671,7 @@ pub fn request_remote_desktop(
     let fd_res = fd.clone();
     let streams: Arc<Mutex<Vec<PwStreamInfo>>> = Arc::new(Mutex::new(Vec::new()));
     let streams_res = streams.clone();
-    let failure = Arc::new(AtomicBool::new(false));
-    let failure_res = failure.clone();
+    let (failure, failure_res) = mpsc::channel();
     let session: Arc<Mutex<Option<dbus::Path>>> = Arc::new(Mutex::new(None));
     let session_res = session.clone();
     args.insert(
@@ -691,19 +713,25 @@ pub fn request_remote_desktop(
             is_support_restore_token,
             capture_cursor,
         ),
-        failure_res.clone(),
+        failure,
     )?;
 
-    // wait 3 minutes for user interaction
-    for _ in 0..1800 {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
         conn.process(Duration::from_millis(100))?;
+        if let Ok(err) = failure_res.try_recv() {
+            return Err(err.into());
+        }
         // Once we got a file descriptor we are done!
         if fd_res.lock().unwrap().is_some() {
             break;
         }
 
-        if failure_res.load(Ordering::SeqCst) {
-            break;
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Timed out waiting for screen sharing. Check the remote desktop for a permission request and reconnect.",
+            ).into());
         }
     }
     let fd_res = fd_res.lock().unwrap();
@@ -723,14 +751,14 @@ pub fn request_remote_desktop(
             }
         }
     }
-    bail!("Failed to obtain screen capture. You may need to upgrade the PipeWire library for better compatibility. Please check https://github.com/rustdesk/rustdesk/issues/8600#issuecomment-2254720954 for more details.")
+    Err(io::Error::other("The desktop portal returned no usable screen capture stream.").into())
 }
 
 fn on_create_session_response(
     fd: Arc<Mutex<Option<OwnedFd>>>,
     streams: Arc<Mutex<Vec<PwStreamInfo>>>,
     session: Arc<Mutex<Option<dbus::Path<'static>>>>,
-    failure: Arc<AtomicBool>,
+    failure: mpsc::Sender<io::Error>,
     is_support_restore_token: bool,
     capture_cursor: bool,
 ) -> impl Fn(
@@ -742,12 +770,7 @@ fn on_create_session_response(
         let ses: dbus::Path = r
             .results
             .get("session_handle")
-            .ok_or_else(|| {
-                DBusError(format!(
-                    "Failed to obtain session_handle from response: {:?}",
-                    r
-                ))
-            })?
+            .ok_or_else(|| DBusError("Missing session_handle in portal response.".into()))?
             .as_str()
             .ok_or_else(|| DBusError("Failed to convert session_handle to string.".into()))?
             .to_string()
@@ -834,7 +857,7 @@ fn on_create_session_response(
 fn on_select_devices_response(
     fd: Arc<Mutex<Option<OwnedFd>>>,
     streams: Arc<Mutex<Vec<PwStreamInfo>>>,
-    failure: Arc<AtomicBool>,
+    failure: mpsc::Sender<io::Error>,
     session: dbus::Path<'static>,
     is_support_restore_token: bool,
 ) -> impl Fn(
@@ -877,7 +900,7 @@ fn on_select_devices_response(
 fn on_select_sources_response(
     fd: Arc<Mutex<Option<OwnedFd>>>,
     streams: Arc<Mutex<Vec<PwStreamInfo>>>,
-    failure: Arc<AtomicBool>,
+    failure: mpsc::Sender<io::Error>,
     session: dbus::Path<'static>,
     is_support_restore_token: bool,
 ) -> impl Fn(
@@ -961,7 +984,11 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
     };
 
     if rdp_connection.is_none() {
-        let (conn, fd, streams, session, is_support_restore_token) = request_remote_desktop(false)?;
+        // Preserve the concrete error so callers can distinguish cancellation and timeout.
+        let (conn, fd, streams, session, is_support_restore_token) =
+            request_remote_desktop(false).map_err(|err| -> Box<dyn Error> {
+                err.reallocate_into_boxed_dyn_error_without_backtrace()
+            })?;
         let conn = Arc::new(conn);
 
         let rdp_info = RdpSessionInfo {
@@ -1558,7 +1585,25 @@ fn sort_streams(
 
 #[cfg(test)]
 mod tests {
-    use super::crop_fits;
+    use super::{crop_fits, portal_response_result, portal_timeout};
+    use std::io::ErrorKind;
+
+    #[test]
+    fn portal_response_distinguishes_cancellation_from_failure() {
+        assert!(portal_response_result(0).is_ok());
+        assert_eq!(portal_response_result(1).unwrap_err().kind(), ErrorKind::Interrupted);
+        for code in [2, 99] {
+            assert_eq!(portal_response_result(code).unwrap_err().kind(), ErrorKind::Other);
+        }
+    }
+
+    #[test]
+    fn portal_timeout_uses_the_dbus_error_name() {
+        let timeout = dbus::Error::new_custom("org.freedesktop.DBus.Error.NoReply", "test");
+        assert_eq!(portal_timeout(&timeout).unwrap().kind(), ErrorKind::TimedOut);
+        let denied = dbus::Error::new_custom("org.freedesktop.DBus.Error.AccessDenied", "test");
+        assert!(portal_timeout(&denied).is_none());
+    }
 
     #[test]
     fn crop_rectangle_has_to_lie_inside_the_picture() {

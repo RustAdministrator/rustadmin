@@ -2,7 +2,7 @@ use super::*;
 use hbb_common::{allow_err, anyhow, platform::linux::DISTRO};
 use scrap::{
     is_cursor_embedded, set_map_err,
-    wayland::pipewire::{fill_displays, try_fix_logical_size},
+    wayland::pipewire::{fill_displays, try_fix_logical_size, PORTAL_NO_REPLY},
     Capturer, Display, Frame, TraitCapturer,
 };
 use std::collections::HashMap;
@@ -18,7 +18,6 @@ use crate::{
 
 lazy_static::lazy_static! {
     static ref CAP_DISPLAY_INFO: RwLock<HashMap<usize, u64>> = RwLock::new(HashMap::new());
-    static ref PIPEWIRE_INITIALIZED: RwLock<bool> = RwLock::new(false);
     static ref LOG_SCRAP_COUNT: Mutex<u32> = Mutex::new(0);
     static ref ACTIVE_DISPLAY_COUNT: RwLock<usize> = RwLock::new(0);
 }
@@ -42,10 +41,9 @@ pub(super) fn decrement_active_display_count() -> usize {
 }
 
 fn map_err_scrap(err: String) -> io::Error {
-    // to-do: Handle error better, do not restart server
     if err.starts_with("Did not receive a reply") {
-        log::error!("Fatal pipewire error, {}", &err);
-        std::process::exit(-1);
+        try_log(&err);
+        return io::Error::new(io::ErrorKind::TimedOut, PORTAL_NO_REPLY);
     }
 
     if DISTRO.name.to_uppercase() == "Ubuntu".to_uppercase() {
@@ -157,12 +155,6 @@ pub(super) async fn check_init() -> ResultType<()> {
 
             let mut lock = CAP_DISPLAY_INFO.write().unwrap();
             if lock.is_empty() {
-                // Check if PipeWire is already initialized to prevent duplicate recorder creation
-                if *PIPEWIRE_INITIALIZED.read().unwrap() {
-                    log::warn!("wayland_diag: Preventing duplicate PipeWire initialization");
-                    return Ok(());
-                }
-
                 let mut all = Display::all()?;
                 log::debug!("Initializing displays with fill_displays()");
                 {
@@ -172,13 +164,9 @@ pub(super) async fn check_init() -> ResultType<()> {
                 }
                 log::debug!("Attempting to fix logical size with try_fix_logical_size()");
                 try_fix_logical_size(&mut all);
-                *PIPEWIRE_INITIALIZED.write().unwrap() = true;
                 let num = all.len();
                 let primary = super::display_service::get_primary_2(&all);
-                let mut displays = super::display_service::update_sync_displays(&all);
-                for display in displays.iter_mut() {
-                    display.cursor_embedded = is_cursor_embedded();
-                }
+                let mut displays = super::display_service::describe_displays(&all);
 
                 let mut rects: Vec<((i32, i32), usize, usize)> = Vec::new();
                 for d in &all {
@@ -194,21 +182,26 @@ pub(super) async fn check_init() -> ResultType<()> {
                     num_cpus::get()
                 );
 
-                // Create individual CapDisplayInfo for each display with its own capturer
+                // Publish the set together so a failed recorder leaves the cache empty for retry.
+                let mut capturers = Vec::with_capacity(num);
                 for (idx, display) in all.into_iter().enumerate() {
-                    let capturer =
-                        Box::into_raw(Box::new(Capturer::new(display).with_context(|| {
-                            format!("Failed to create capturer for display {}", idx)
-                        })?));
-                    let capturer = CapturerPtr(capturer);
+                    let capturer = Capturer::new(display)
+                        .with_context(|| format!("Failed to create capturer for display {}", idx))?;
+                    capturers.push(Box::new(capturer));
+                }
 
+                super::display_service::publish_displays(&displays);
+                for display in &mut displays {
+                    display.cursor_embedded = is_cursor_embedded();
+                }
+                for (idx, capturer) in capturers.into_iter().enumerate() {
                     let cap_display_info = Box::into_raw(Box::new(CapDisplayInfo {
                         rects: rects.clone(),
                         displays: displays.clone(),
                         num,
                         primary,
                         current: idx,
-                        capturer,
+                        capturer: CapturerPtr(Box::into_raw(capturer)),
                     }));
 
                     lock.insert(idx, cap_display_info as u64);
@@ -248,9 +241,6 @@ pub fn clear() {
         }
     }
     write_lock.clear();
-
-    // Reset PipeWire initialization flag to allow recreation on next init
-    *PIPEWIRE_INITIALIZED.write().unwrap() = false;
 }
 
 pub(super) fn get_capturer_for_display(
@@ -293,4 +283,16 @@ pub fn common_get_error() -> String {
         // to-do: check other distros
     }
     return "".to_owned();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dbus_reply_timeout_returns_to_the_connection() {
+        let err = map_err_scrap("Did not receive a reply.".to_owned());
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(err.to_string(), PORTAL_NO_REPLY);
+    }
 }
