@@ -22,8 +22,10 @@ GNOME Remote Login on port 3389 created a separate session with a virtual displa
 ## Changes since the investigation
 
 - Shared library revision 073 recognizes Ubuntu's `gdm-greeter` account. This lets the existing session-selection and login-screen checks identify that Wayland greeter.
-- Revision 285 explains first approval and remembered screen selection in both desktop interfaces. While the portal starts, the viewer asks for action only if the desktop displays a picker.
-- Revision 286 reports cancellation, an unanswered permission request and a D-Bus reply timeout separately. A reply timeout returns to the connection handler, and a failed recorder leaves the capturer cache available for retry. Portal reply logs omit the payload containing the restore token.
+- The desktop UI change (`f3d92aa81`) explains first approval and remembered screen selection in both desktop interfaces. While the portal starts, the viewer asks for action only if the desktop displays a picker.
+- Capture error handling (`da51cd418`) reports cancellation, an unanswered permission request and a D-Bus reply timeout separately. A reply timeout returns to the connection handler, and a failed recorder leaves the capturer cache available for retry. Portal reply logs omit the payload containing the restore token.
+
+Client revision 287 includes both Wayland changes and the Android reconnect changes from GitHub revision 285.
 
 On a private D-Bus session, one capture process handled cancellation, a portal failure, method timeouts during session creation and source/device selection, an empty stream list and an unanswered request lasting 180 seconds. The same process then enumerated one display from a simulated successful portal reply. This exercised the capture request and retry paths. The physical GNOME reboot result above was measured on revision 284.
 
