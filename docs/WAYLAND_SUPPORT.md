@@ -1,0 +1,32 @@
+# Wayland host support
+
+## What worked on the AMD host
+
+On 2026-12-01, RustAdmin 2.0.5.284 reconnected to the physical GNOME desktop after several reboots on Ubuntu 26.04.1, GNOME Shell 50.1. The user's GNOME session started automatically on `seat0`. The desktop portal remembered the approved screen, an EK1080T4KV2 on `DP-1`. RustAdmin could then reconnect with RDP disconnected. This covers one monitor and a logged-in desktop.
+
+GNOME Remote Login on port 3389 created a separate session with a virtual display. Its desktop could not show a picker belonging to the physical session. GNOME Desktop Sharing on port 3390 on this host shared the existing desktop and allowed the initial approval there. The desktop-sharing credentials and port are configured by GNOME. A locked desktop also affected new GNOME Desktop Sharing connections. A fresh **RustAdmin** connection while locked still needs a separate test.
+
+## Findings at revision 284
+
+| Area | Behavior and remaining work |
+| --- | --- |
+| Home-screen warning | The “experimental” warning dates to 2022 (`3c584a7c0`). Flutter and Sciter select it from the session type. It does not check the portal version, the saved screen selection or whether capture works. [Flutter home](../flutter/lib/desktop/pages/desktop_home_page.dart) · [Sciter home](../src/ui/index.tis) |
+| Greeter and unattended access | The host explicitly rejects capture of a Wayland login screen. Ubuntu logged its GDM Wayland greeter as `gdm-greeter`. The account check at this revision recognized only `gdm` and `sddm`, which allowed the service to treat the greeter as a desktop. On a machine with both local and remote sessions this could send the capture request to the wrong session. The headless desktop manager starts Xorg. [Login checks](../src/server/connection.rs) · [Desktop manager](../src/platform/linux_desktop_manager.rs) |
+| Permission after reboot | With the service running, RustAdmin uses the ScreenCast portal and injects input through `uinput`. ScreenCast v4+ accepts a restore token and `persist_mode=2`. The desktop can ask again if the grant is revoked or the selected source disappears. Without the service, RustAdmin uses the RemoteDesktop portal, requests one source and does not request persistence. The AMD host exposed ScreenCast v5 and RemoteDesktop v2. For the latter, persistence belongs in `SelectDevices`. [Capture implementation](../libs/scrap/src/wayland/pipewire.rs) · [ScreenCast specification](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) · [RemoteDesktop specification](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html#session-persistence) |
+| Monitor selection and layout | The service can request multiple monitors and keeps one capturer per approved display. Some comments still describe the old single-capturer design. Live hot-plug and layout checks skip Wayland. Resolution changes use XRandR. Missing logical sizes and similar monitors make mixed-scale layouts and coordinate matching worth testing. [Capturer lookup](../src/server/wayland.rs) · [Display changes](../src/server/display_service.rs) · [Resolution control](../src/platform/linux.rs) |
+| Clipboard and keyboard | The native clipboard listener needs `zwlr_data_control_manager_v1`. GNOME on this host lacked it, so RustAdmin used its X11/XWayland fallback. Some translated text input replaces the clipboard, waits 50 ms and sends Shift+Insert. The previous clipboard contents are lost on that path. The viewer hides legacy keyboard mode for a Wayland host because of dead-key handling. [Clipboard](../src/clipboard.rs) · [Input](../src/server/input_service.rs) |
+| Cursor and overlays | The viewer hides Show Remote Cursor, Follow Remote Cursor and Follow Remote Window for a Wayland host. A Linux viewer running on Wayland also disables relative mouse mode. The Linux whiteboard and Show My Cursor overlay depend on XWayland in a Wayland session. [Toolbar](../flutter/lib/common/widgets/toolbar.dart) · [Overlay](../src/whiteboard/linux.rs) |
+| Capture diagnostics and recovery | An empty capturer cache immediately tells the viewer to select a screen, even while RustAdmin is restoring a grant. Cancellation, an unanswered picker and other portal failures can all produce the same PipeWire upgrade advice. One D-Bus reply timeout exits the host process. For a stalled stream, the video service avoids automatic capture resets that could repeatedly prompt the user. Debug logging of complete portal replies can include restore tokens. [Portal requests](../libs/scrap/src/wayland/pipewire.rs) · [Error mapping](../src/server/wayland.rs) · [Video service](../src/server/video_service.rs) |
+
+## Verification on a physical GNOME desktop
+
+| Scenario | What to check |
+| --- | --- |
+| First connection | With a logged-in physical desktop and no previous grant, the picker appears on that desktop. Approving its monitor gives the viewer the same screen. |
+| Saved selection | Disconnect RDP, reboot into the same GNOME account and connect directly from RustAdmin. Record whether another approval is required. This passed on the AMD host. |
+| Greeter or locked desktop | Test logout and lock separately. A greeter should produce the Wayland login-screen error. For a lock, record the result for a new RustAdmin viewer and for one already connected. |
+| Cancellation and timeout | Cancel a picker, then repeat and let it expire. Check the viewer message, the host process and a subsequent successful attempt. Also test a D-Bus method timeout separately from an unanswered picker. |
+| Two monitors | Approve both, switch between them and check pointer alignment at different scales. Unplug one during capture and record whether reconnecting refreshes the layout. |
+| Service-less installation | Test fresh approval and reconnection separately. Record the RemoteDesktop portal version and whether the desktop asks again. |
+
+Use `loginctl show-seat seat0 -p ActiveSession` and then `loginctl show-session <id> -p Name -p Class -p Type -p Seat` over SSH to identify the physical session. For a capture failure, record which session owned the picker and whether the host was using the installed service. Omit restore tokens from shared logs.
