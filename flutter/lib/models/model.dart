@@ -1591,11 +1591,26 @@ class FfiModel with ChangeNotifier {
     String title,
     String text,
   ) {
-    if (type == 'error' &&
-        title == 'Connection Error' &&
-        text == 'Remote desktop is offline' &&
-        _pi.isSet.isTrue) {
+    if (type != 'error' ||
+        title != 'Connection Error' ||
+        !_pi.isSet.isTrue) {
+      return false;
+    }
+    if (text == 'Remote desktop is offline') {
       return reconnectController.shouldRetryOffline();
+    }
+    // A phone that has lost its session has usually lost its network, and for longer
+    // than the second before the first reconnect: that attempt ends in "Failed to
+    // connect", which is not retried, and the session stayed lost although the network
+    // was back a little later. Keep trying for a while. Only after a session that had
+    // worked (the peer is known): a first connection that fails is reported at once.
+    if (isMobile && SessionReconnectController.isConnectFailure(text)) {
+      final retry = reconnectController.shouldRetryOffline(
+        window: SessionReconnectController.lostSessionRetryWindow,
+      );
+      logUiEvent(
+          'viewer lost session: the host could not be reached, retry=$retry, next_in_s=${reconnectController.nextRetryDelay.inSeconds}');
+      return retry;
     }
     return false;
   }

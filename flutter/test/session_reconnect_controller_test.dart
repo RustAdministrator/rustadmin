@@ -211,6 +211,68 @@ void main() {
     controller.stop();
   });
 
+  test('a lost session is retried through its own, longer window', () {
+    var now = DateTime.utc(2026);
+    final controller = SessionReconnectController(
+      retry: (_) {},
+      onFailure: (error, _) => fail('$error'),
+      now: () => now,
+    );
+    const window = SessionReconnectController.lostSessionRetryWindow;
+    expect(window, const Duration(seconds: 60));
+
+    // The first failed attempt starts the window.
+    expect(controller.shouldRetryOffline(window: window), isTrue);
+    now = now.add(const Duration(seconds: 59));
+    expect(controller.shouldRetryOffline(window: window), isTrue);
+    now = now.add(const Duration(seconds: 1));
+    expect(controller.shouldRetryOffline(window: window), isFalse);
+    // A session that works again starts over.
+    controller.resetBackoff();
+    expect(controller.shouldRetryOffline(window: window), isTrue);
+    controller.stop();
+  });
+
+  test('the countdown of the retries grows to 30 s and no further', () {
+    fakeAsync((time) {
+      final retries = <bool>[];
+      final controller = SessionReconnectController(
+        retry: retries.add,
+        onFailure: (error, _) => fail('$error'),
+      );
+      final delays = <int>[];
+      for (var i = 0; i < 7; i++) {
+        delays.add(controller.nextRetryDelay.inSeconds);
+        controller.scheduleRetry();
+        time.elapse(const Duration(seconds: 31));
+      }
+      // The Android service keeps a lost session for 45 s, longer than any of these.
+      expect(delays, [1, 2, 4, 8, 16, 30, 30]);
+      expect(retries.length, 7);
+      controller.stop();
+    });
+  });
+
+  test('only an attempt that did not reach the host counts as a connect failure',
+      () {
+    expect(
+      SessionReconnectController.isConnectFailure(
+          'Failed to connect to 10.0.77.3:21118: Please try later'),
+      isTrue,
+    );
+    // What the host itself answered is not retried here.
+    for (final text in [
+      'Wrong Password',
+      'Closed manually by the peer',
+      'The connection manager failed to start on the remote computer',
+      'Remote desktop is offline',
+      '',
+    ]) {
+      expect(SessionReconnectController.isConnectFailure(text), isFalse,
+          reason: text);
+    }
+  });
+
   test('fresh work leaves the native event dispatch zone', () {
     fakeAsync((time) {
       var now = DateTime.utc(2026);

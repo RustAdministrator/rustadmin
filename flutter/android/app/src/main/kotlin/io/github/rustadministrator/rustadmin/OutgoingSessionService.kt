@@ -31,7 +31,10 @@ class OutgoingSessionService : Service() {
     private var sessionGeneration = 0
     private var tunnelName = ""
     private var ownsTunnel = false
-    private var sessionPresenceGraceDeadlineMs = 0L
+    private val health = OutgoingSessionHealth(
+        startupGraceMs = SESSION_STARTUP_GRACE_MS,
+        foregroundRetryGraceMs = FOREGROUND_RETRY_GRACE_MS,
+    )
     private var wakeLock: PowerManager.WakeLock? = null
     private var pendingAttachIntent: Intent? = null
     private var recoverOnUnhealthyForeground = false
@@ -53,26 +56,39 @@ class OutgoingSessionService : Service() {
                     true
                 }
                 if (active) {
-                    sessionPresenceGraceDeadlineMs = 0L
+                    if (health.waitingForReconnect) {
+                        AndroidDiagnosticLog.info(
+                            LOG_TAG,
+                            "Outgoing session is healthy again after a loss on screen",
+                        )
+                    }
+                    health.healthy()
                     if (lifecycle.state == OutgoingSessionLifecycleState.ACTIVE) {
                         recoverOnUnhealthyForeground = false
                     }
-                } else if (sessionPresenceGraceDeadlineMs == 0L ||
-                    SystemClock.elapsedRealtime() >= sessionPresenceGraceDeadlineMs
-                ) {
-                    val background =
-                        lifecycle.state == OutgoingSessionLifecycleState.BACKGROUND
-                    val recover = background || recoverOnUnhealthyForeground
-                    beginCleanup(
-                        closeRustSession = true,
-                        notifyFlutter = recover,
-                        reason = when {
-                            background -> "background-native-disconnect"
-                            recoverOnUnhealthyForeground -> "foreground-unhealthy"
-                            else -> "native-disconnect"
-                        },
+                } else {
+                    val wasWaiting = health.waitingForReconnect
+                    val action = health.unhealthy(
+                        nowMs = SystemClock.elapsedRealtime(),
+                        background =
+                            lifecycle.state == OutgoingSessionLifecycleState.BACKGROUND,
+                        returnedFromBackground = recoverOnUnhealthyForeground,
                     )
-                    return
+                    val reason = action.closeReason
+                    if (reason != null) {
+                        beginCleanup(
+                            closeRustSession = true,
+                            notifyFlutter = action.notifyFlutter,
+                            reason = reason,
+                        )
+                        return
+                    }
+                    if (!wasWaiting && health.waitingForReconnect) {
+                        AndroidDiagnosticLog.info(
+                            LOG_TAG,
+                            "Outgoing session lost on screen: kept for its reconnect, graceMs=$FOREGROUND_RETRY_GRACE_MS",
+                        )
+                    }
                 }
             }
             if (lifecycle.shouldExpire(SystemClock.elapsedRealtime())) {
@@ -167,8 +183,7 @@ class OutgoingSessionService : Service() {
                 "Outgoing session rejected stale WireGuard tunnel ownership",
             )
         }
-        sessionPresenceGraceDeadlineMs =
-            SystemClock.elapsedRealtime() + SESSION_STARTUP_GRACE_MS
+        health.attach(SystemClock.elapsedRealtime())
         recoverOnUnhealthyForeground = false
         lifecycle.attach()
         startForeground(NOTIFICATION_ID, buildNotification())
@@ -280,7 +295,7 @@ class OutgoingSessionService : Service() {
         tunnelName = ""
         sessionId = ""
         sessionGeneration = 0
-        sessionPresenceGraceDeadlineMs = 0L
+        health.reset()
         recoverOnUnhealthyForeground = false
         lifecycle.close()
         if (notifyFlutter) {
@@ -385,6 +400,9 @@ class OutgoingSessionService : Service() {
         private const val WAKE_LOCK_GRACE_MS = 5_000L
         private const val SESSION_POLL_INTERVAL_MS = 1_000L
         private const val SESSION_STARTUP_GRACE_MS = 10_000L
+
+        // Flutter's reconnect countdown after a lost connection grows to 30 s.
+        private const val FOREGROUND_RETRY_GRACE_MS = 45_000L
         private const val SESSION_CLOSE_DRAIN_MS = 1_200L
 
         private const val ACTION_ATTACH =
