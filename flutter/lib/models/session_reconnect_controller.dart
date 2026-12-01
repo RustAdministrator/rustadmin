@@ -72,10 +72,20 @@ class SessionReconnectController {
     return false;
   }
 
-  bool shouldRetryOffline() {
+  /// How long a phone keeps trying to reach a host whose session it has lost.
+  static const lostSessionRetryWindow = Duration(seconds: 60);
+
+  /// Whether [text] is the error of an attempt that did not reach the host at all: no
+  /// route, no answer. The host itself said nothing, so trying again can help.
+  static bool isConnectFailure(String text) =>
+      text.startsWith('Failed to connect');
+
+  /// Whether to try again although the host cannot be reached: for [window] after the
+  /// first such answer since the session last worked.
+  bool shouldRetryOffline({Duration window = const Duration(seconds: 30)}) {
     final now = _now();
     _offlineSince ??= now;
-    return now.difference(_offlineSince!) < const Duration(seconds: 30);
+    return now.difference(_offlineSince!) < window;
   }
 
   void resetBackoff() {
