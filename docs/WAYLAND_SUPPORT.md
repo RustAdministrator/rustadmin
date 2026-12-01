@@ -29,6 +29,14 @@ Client revision 287 includes both Wayland changes and the Android reconnect chan
 
 On a private D-Bus session, one capture process handled cancellation, a portal failure, method timeouts during session creation and source/device selection, an empty stream list and an unanswered request lasting 180 seconds. The same process then enumerated one display from a simulated successful portal reply. This exercised the capture request and retry paths. The physical GNOME reboot result above was measured on revision 284.
 
+## Physical Wayland login screen on GNOME 50
+
+On the AMD host, the installed GNOME Shell 50.1 code enables screencasting in user mode. Both the GDM greeter and the unlock dialog inherit the restrictive default. On a physical display, Shell tells Mutter to inhibit remote access in those modes. Mutter closes active capture sessions and rejects new ones while inhibited. This is consistent with the last frame observed during the lock test. [GNOME Shell session modes](https://github.com/GNOME/gnome-shell/blob/50.1/js/ui/sessionMode.js#L21-L89) · [Shell remote-access policy](https://github.com/GNOME/gnome-shell/blob/50.1/js/ui/main.js#L138-L148) · [Mutter session manager](https://github.com/GNOME/mutter/blob/50.1/src/backends/meta-dbus-session-manager.c#L490-L511)
+
+RustAdmin 287 recognizes the Wayland greeter and returns the login-screen error before starting desktop capture. Removing that check would still leave capture inhibited. GNOME Remote Login can present a separate headless GDM greeter over RDP. That session has its own display and a handover into the remote user's session. [RustAdmin login handler](../src/server/connection.rs) · [GNOME Remote Login design](https://blogs.gnome.org/joantolo/2025/12/23/remote-login-design/)
+
+For native RustAdmin support, the missing interface is an administrator-authorized way to share the physical greeter with an authenticated viewer. The first acceptance test is a live frame from the monitor on `seat0` after logout, with no graphical user logged in. Subsequent tests must cover keyboard and pointer input handled by GDM, followed by transfer of the viewer connection to the new physical user session after successful login. These are proposed integration milestones.
+
 ## Verification on a physical GNOME desktop
 
 | Scenario | What to check |
