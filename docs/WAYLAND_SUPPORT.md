@@ -36,6 +36,7 @@ On a private D-Bus session, one capture process handled cancellation, a portal f
 | First connection | With a logged-in physical desktop and no previous grant, the picker appears on that desktop. Approving its monitor gives the viewer the same screen. |
 | Saved selection | Disconnect RDP, reboot into the same GNOME account and connect directly from RustAdmin. Record whether another approval is required. This passed on the AMD host. |
 | Logout to the greeter | Confirmed on the AMD host with revision 287. Logging out disconnected the viewer. SSH showed an active Wayland `gdm-greeter` session on `seat0` and an active RustAdmin service. The viewer reported that the Wayland login screen is unsupported. |
+| Recover after logout | Confirmed on the same host with GDM automatic login enabled. Running `sudo systemctl restart gdm.service` from SSH started a new GNOME Wayland user session on the physical `seat0` in the same boot. RustAdmin access recovered. |
 | Lock an existing desktop | Lock the physical user's session and record the result for a new RustAdmin viewer and for one already connected. This test is still open. |
 | Cancellation and timeout | Cancel a picker, then repeat and let it expire. Check the viewer message, the host process and a subsequent successful attempt. Also test a D-Bus method timeout separately from an unanswered picker. |
 | Two monitors | Approve both, switch between them and check pointer alignment at different scales. Unplug one during capture and record whether reconnecting refreshes the layout. |
