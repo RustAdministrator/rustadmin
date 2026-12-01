@@ -421,6 +421,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Hide connection management window", "Скрывать окно управления подключениями"),
         ("hide_cm_tip", "Разрешать скрытие в случае, если принимаются сеансы по паролю или используется постоянный пароль"),
         ("wayland_experiment_tip", "Поддержка Wayland находится на экспериментальной стадии, используйте X11, если вам требуется автоматический доступ."),
+        ("wayland_screen_sharing_tip", "Для показа экрана нужно войти в сеанс Wayland. При первом подключении подтвердите выбор экрана в этом сеансе. Если служба установлена, рабочий стол может сохранить выбор после перезагрузки."),
+        ("Starting screen sharing. If a prompt appears on the remote desktop, select the screen to share.", "Начинается показ экрана. Если на удалённом рабочем столе появится запрос, выберите экран для показа."),
         ("Right click to select tabs", "Выбор вкладок щелчком правой кнопки мыши"),
         ("Skipped", "Пропущено"),
         ("Add to address book", "Добавить в адресную книгу"),

@@ -205,7 +205,7 @@ pub fn new() -> ServerPtr {
             server.add_service(Box::new(input_service::new_pos()));
             #[cfg(target_os = "linux")]
             if scrap::is_x11() {
-                // wayland does not support multiple displays currently
+                // Window-focus tracking uses X11.
                 server.add_service(Box::new(input_service::new_window_focus()));
             }
             #[cfg(not(target_os = "linux"))]

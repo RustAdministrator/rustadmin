@@ -398,6 +398,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Hide connection management window", "接続管理画面を隠す"),
         ("hide_cm_tip", "パスワードによるセッションを許可し、固定パスワードを使用する場合にのみ、管理画面の非表示を許可する。"),
         ("wayland_experiment_tip", "Wayland のサポートは試験的なものです。無人アクセスを使用する場合はX11デスクトップをご利用ください。"),
+        ("wayland_screen_sharing_tip", "画面共有には Wayland デスクトップへのログインが必要です。初回接続時に、そのデスクトップで共有する画面を選んでください。サービスがインストールされている場合、再起動後も選択が保持されることがあります。"),
+        ("Starting screen sharing. If a prompt appears on the remote desktop, select the screen to share.", "画面共有を開始しています。リモートデスクトップに選択画面が表示されたら、共有する画面を選んでください。"),
         ("Right click to select tabs", "右クリックでタブを選択"),
         ("Skipped", "スキップ"),
         ("Add to address book", "アドレス帳に追加"),

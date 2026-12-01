@@ -18,6 +18,10 @@ GNOME Remote Login on port 3389 created a separate session with a virtual displa
 | Cursor and overlays | The viewer hides Show Remote Cursor, Follow Remote Cursor and Follow Remote Window for a Wayland host. A Linux viewer running on Wayland also disables relative mouse mode. The Linux whiteboard and Show My Cursor overlay depend on XWayland in a Wayland session. [Toolbar](../flutter/lib/common/widgets/toolbar.dart) · [Overlay](../src/whiteboard/linux.rs) |
 | Capture diagnostics and recovery | An empty capturer cache immediately tells the viewer to select a screen, even while RustAdmin is restoring a grant. Cancellation, an unanswered picker and other portal failures can all produce the same PipeWire upgrade advice. One D-Bus reply timeout exits the host process. For a stalled stream, the video service avoids automatic capture resets that could repeatedly prompt the user. Debug logging of complete portal replies can include restore tokens. [Portal requests](../libs/scrap/src/wayland/pipewire.rs) · [Error mapping](../src/server/wayland.rs) · [Video service](../src/server/video_service.rs) |
 
+## Changes since the investigation
+
+- Revision 285 explains first approval and remembered screen selection in both desktop interfaces. While the portal starts, the viewer asks for action only if the desktop displays a picker.
+
 ## Verification on a physical GNOME desktop
 
 | Scenario | What to check |

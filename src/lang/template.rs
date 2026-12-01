@@ -412,6 +412,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Hide connection management window", ""),
         ("hide_cm_tip", ""),
         ("wayland_experiment_tip", ""),
+        ("wayland_screen_sharing_tip", ""),
+        ("Starting screen sharing. If a prompt appears on the remote desktop, select the screen to share.", ""),
         ("Right click to select tabs", ""),
         ("Skipped", ""),
         ("Add to address book", ""),

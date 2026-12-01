@@ -3518,11 +3518,7 @@ fn try_set_gdi_fallback(c: &mut CapturerInfo, reason: &str) -> bool {
 
 fn run(vs: VideoService) -> ResultType<()> {
     let mut _raii = Raii::new(vs.source, vs.idx, vs.sp.name());
-    // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
-    //
-    // ensure_inited() is needed because clear() may be called.
-    // to-do: wayland ensure_inited should pass current display index.
-    // But for now, we do not support multi-screen capture on wayland.
+    // Restore the capturers for all approved Wayland displays if the previous session cleared them.
     #[cfg(target_os = "linux")]
     super::wayland::ensure_inited()?;
     #[cfg(target_os = "linux")]

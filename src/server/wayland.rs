@@ -121,7 +121,7 @@ pub(super) fn is_inited() -> Option<Message> {
             let res = MessageBox {
                 msgtype: "nook-nocancel-hasclose".to_owned(),
                 title: "Wayland".to_owned(),
-                text: "Please Select the screen to be shared(Operate on the peer side).".to_owned(),
+                text: "Starting screen sharing. If a prompt appears on the remote desktop, select the screen to share.".to_owned(),
                 link: "".to_owned(),
                 ..Default::default()
             };
