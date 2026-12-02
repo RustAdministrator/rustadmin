@@ -3283,6 +3283,9 @@ fn get_capturer_monitor(
 ) -> ResultType<CapturerInfo> {
     #[cfg(target_os = "linux")]
     {
+        if super::greeter::is_capture_host() {
+            return super::greeter::capturer(current);
+        }
         if !is_x11() {
             return super::wayland::get_capturer_for_display(current);
         }
@@ -3612,17 +3615,18 @@ fn try_set_gdi_fallback(c: &mut CapturerInfo, reason: &str) -> bool {
 fn run(vs: VideoService) -> ResultType<()> {
     let mut _raii = Raii::new(vs.source, vs.idx, vs.sp.name());
     #[cfg(target_os = "linux")]
-    let _wayland_call_on_ret = if vs.source.is_monitor() && !is_x11() {
-        super::wayland::start_capture();
-        let cleanup = SimpleCallOnReturn {
-            b: true,
-            f: Box::new(super::wayland::finish_capture),
+    let _wayland_call_on_ret =
+        if vs.source.is_monitor() && !is_x11() && !super::greeter::is_capture_host() {
+            super::wayland::start_capture();
+            let cleanup = SimpleCallOnReturn {
+                b: true,
+                f: Box::new(super::wayland::finish_capture),
+            };
+            super::wayland::ensure_inited()?;
+            Some(cleanup)
+        } else {
+            None
         };
-        super::wayland::ensure_inited()?;
-        Some(cleanup)
-    } else {
-        None
-    };
 
     #[cfg(windows)]
     let last_portable_service_running = {

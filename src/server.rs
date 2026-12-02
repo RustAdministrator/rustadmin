@@ -45,6 +45,8 @@ pub use clipboard_service::is_clipboard_service_ok;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 #[cfg(target_os = "linux")]
+mod greeter;
+#[cfg(target_os = "linux")]
 pub mod uinput;
 #[cfg(target_os = "linux")]
 pub mod rdp_input;

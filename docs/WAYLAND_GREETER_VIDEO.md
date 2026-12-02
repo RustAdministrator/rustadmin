@@ -1,0 +1,49 @@
+# Physical GNOME greeter video trial
+
+Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)
+
+The companion checks the active logind session on `seat0` before and after each frame. It accepts local capture requests only from UID 0. RustAdmin checks the socket peer against the current Wayland greeter UID and requests its first frame after viewer authentication. Greeter sessions accept video refresh and feedback messages. Keyboard, mouse and changes to the host remain disabled during this trial.
+
+## Build and inspect the packages
+
+Build the regular Linux Debian package with `scripts/build_linux.sh`, then run the following on a machine with the target GNOME Shell package installed.
+
+```bash
+bash scripts/build_greeter_video_deb.sh
+dpkg-deb --info dist/linux/rustadmin-greeter-video_2.0.5.289_amd64.deb
+```
+
+For the AMD host, revision 288 remains available in `dist/linux` for rollback. Use SSH to install both revision 289 packages.
+
+```bash
+sudo apt install ./dist/linux/rustadmin_2.0.5.289_amd64.deb ./dist/linux/rustadmin-greeter-video_2.0.5.289_amd64.deb
+```
+
+## Check the physical display
+
+Keep SSH open. Save work on the desktop, then log out of GNOME. From SSH, confirm the active session is the greeter.
+
+```bash
+session=$(loginctl show-seat seat0 -p ActiveSession --value)
+loginctl show-session "$session" -p Class -p Type -p Seat -p Remote
+```
+
+The expected result is `Class=greeter`, `Type=wayland`, `Seat=seat0` and `Remote=no`. Connect with a viewer using the normal RustAdmin authentication. For the AMD host the viewer should show the greeter clock on `DP-1` and update as the minute changes. Verify that keyboard and mouse in the viewer have no effect during the video-only trial.
+
+## Return to the signed-in desktop
+
+On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.
+
+```bash
+sudo systemctl restart gdm.service
+```
+
+To restore the stock greeter launch path and RustAdmin 288, run these commands over SSH from the repository.
+
+```bash
+sudo apt remove rustadmin-greeter-video
+sudo apt install --allow-downgrades ./dist/linux/rustadmin_2.0.5.288_amd64.deb
+sudo systemctl restart gdm.service
+```
+
+Once the live video test passes, add keyboard and mouse control restricted to the same active greeter. Then test GDM login and the handover to the newly signed-in physical desktop in the same viewer window.

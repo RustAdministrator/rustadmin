@@ -2004,6 +2004,8 @@ pub struct Connection {
     require_2fa: Option<totp_rs::TOTP>,
     two_factor_gate: TwoFactorGate,
     keyboard: bool,
+    #[cfg(target_os = "linux")]
+    greeter_view: bool,
     clipboard: bool,
     audio: bool,
     file: bool,
@@ -2378,6 +2380,8 @@ impl Connection {
             tx_to_cm,
             authorized: false,
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
+            #[cfg(target_os = "linux")]
+            greeter_view: false,
             clipboard: Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
@@ -4520,6 +4524,26 @@ impl Connection {
             return keep_alive;
         }
         self.apply_session_permission_defaults();
+        #[cfg(target_os = "linux")]
+        let greeter_display = if self.is_remote() && crate::platform::linux::is_login_screen_wayland() {
+            super::greeter::probe()
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "linux"))]
+        let greeter_display: Option<DisplayInfo> = None;
+        #[cfg(target_os = "linux")]
+        if greeter_display.is_some() {
+            self.greeter_view = true;
+            self.keyboard = false;
+            self.clipboard = false;
+            self.audio = false;
+            self.file = false;
+            self.restart = false;
+            self.recording = false;
+            self.block_input = false;
+            self.options_in_login = None;
+        }
         let permission_updates = self.effective_permission_updates();
         log::info!(
             "Authorized connection {} as {} session, effective permissions: keyboard={}, clipboard={}, audio={}, file={}, restart={}, recording={}, block_input={}",
@@ -4661,7 +4685,7 @@ impl Connection {
             return true;
         }
         #[cfg(target_os = "linux")]
-        if self.is_remote() {
+        if self.is_remote() && greeter_display.is_none() {
             let mut msg = "".to_string();
             if crate::platform::linux::is_login_screen_wayland() {
                 msg = crate::client::LOGIN_SCREEN_WAYLAND.to_owned()
@@ -4778,18 +4802,22 @@ impl Connection {
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
             pi.encoding = Some(supported_encoding).into();
-            if let Some(msg_out) = super::display_service::is_inited_msg() {
-                self.send(msg_out).await;
-            }
-
-            #[cfg(windows)]
-            {
-                crate::platform::windows::log_lock_screen_state("connection-login");
-                super::display_service::log_windows_displays("connection-login");
-            }
-            try_activate_screen();
-
-            match super::display_service::update_get_sync_displays_on_login().await {
+            let display_result = if let Some(display) = greeter_display {
+                super::display_service::publish_displays(std::slice::from_ref(&display));
+                Ok((vec![display], 0))
+            } else {
+                if let Some(msg_out) = super::display_service::is_inited_msg() {
+                    self.send(msg_out).await;
+                }
+                #[cfg(windows)]
+                {
+                    crate::platform::windows::log_lock_screen_state("connection-login");
+                    super::display_service::log_windows_displays("connection-login");
+                }
+                try_activate_screen();
+                super::display_service::update_get_sync_displays_on_login().await
+            };
+            match display_result {
                 Err(err) => {
                     res.set_error(format!("{}", err));
                 }
@@ -6545,6 +6573,10 @@ impl Connection {
             }
         } else if self.authorized {
             if self.port_forward_socket.is_some() {
+                return true;
+            }
+            #[cfg(target_os = "linux")]
+            if self.greeter_view && !super::greeter::accepts_viewer_message(&msg) {
                 return true;
             }
             // What this kind of session may send is checked before any handler.
