@@ -4,7 +4,7 @@
 
 On 2026-12-01, RustAdmin 2.0.5.284 reconnected to the physical GNOME desktop after several reboots on Ubuntu 26.04.1, GNOME Shell 50.1. The user's GNOME session started automatically on `seat0`. The desktop portal remembered the approved screen, an EK1080T4KV2 on `DP-1`. RustAdmin could then reconnect with RDP disconnected. This covers one monitor and a logged-in desktop.
 
-GNOME Remote Login on port 3389 created a separate session with a virtual display. Its desktop could not show a picker belonging to the physical session. GNOME Desktop Sharing on port 3390 on this host shared the existing desktop and allowed the initial approval there. The desktop-sharing credentials and port are configured by GNOME. A locked desktop also affected new GNOME Desktop Sharing connections. A fresh **RustAdmin** connection while locked still needs a separate test.
+GNOME Remote Login on port 3389 created a separate session with a virtual display. Its desktop could not show a picker belonging to the physical session. GNOME Desktop Sharing on port 3390 on this host shared the existing desktop and allowed the initial approval there. The desktop-sharing credentials and port are configured by GNOME.
 
 ## Findings at revision 284
 
@@ -39,6 +39,10 @@ For native RustAdmin support, the missing interface is an administrator-authoriz
 
 Development and testing use the AMD host directly, with SSH available across graphical session changes. On 2026-12-02, logind reported a locked Wayland user session on `seat0`, GNOME reported an active screen lock, and the kernel reported `DP-1` connected. From the desktop user's bus, Mutter rejected an empty `org.gnome.Mutter.ScreenCast.CreateSession` request with `Session creation inhibited`, before monitor selection or streaming. Both SSH and the RustAdmin service remained active. This probe tested capture availability during lock. The GDM logout observation is recorded separately below.
 
+After `sudo loginctl unlock-session 12`, the user confirmed RustAdmin access recovered. Logind still showed the same session on `seat0` with `LockedHint=no`, and Mutter accepted a new capture session request. Use the current `ActiveSession` from `loginctl show-seat seat0` if the host has since started a new session.
+
+The next RustAdmin change is to detect when the portal closes an active capture session and replace the frozen image with a status message. After GNOME unlocks the desktop, retry capture using the saved permission. The test is a single viewer connection that displays the status at lock and shows live frames from `DP-1` after unlock. A separate test with a stationary desktop should keep the connection healthy. [Portal session lifecycle](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html#closed)
+
 ## Verification on a physical GNOME desktop
 
 | Scenario | What to check |
@@ -47,7 +51,7 @@ Development and testing use the AMD host directly, with SSH available across gra
 | Saved selection | Disconnect RDP, reboot into the same GNOME account and connect directly from RustAdmin. Record whether another approval is required. This passed on the AMD host. |
 | Logout to the greeter | Confirmed on the AMD host with revision 287. Logging out disconnected the viewer. SSH showed an active Wayland `gdm-greeter` session on `seat0` and an active RustAdmin service. The viewer reported that the Wayland login screen is unsupported. |
 | Recover after logout | Confirmed on the same host with GDM automatic login enabled. Running `sudo systemctl restart gdm.service` from SSH started a new GNOME Wayland user session on the physical `seat0` in the same boot. RustAdmin access recovered. |
-| Lock an existing desktop | On revision 287, the viewer showed the last desktop frame and its monitor reported no incoming frames during the lock test. At the follow-up check, the same physical GNOME session was unlocked and the RustAdmin service was active. Whether the original viewer resumes after unlock and whether a fresh connection works while locked still need separate checks. |
+| Lock an existing desktop | On revision 287, the viewer showed the last desktop frame and its monitor reported no incoming frames during the lock test. The user also reported that connecting while locked failed. SSH unlock restored access to the same physical session. Automatic video recovery in an existing viewer still needs a controlled test. |
 | Cancellation and timeout | Cancel a picker, then repeat and let it expire. Check the viewer message, the host process and a subsequent successful attempt. Also test a D-Bus method timeout separately from an unanswered picker. |
 | Two monitors | Approve both, switch between them and check pointer alignment at different scales. Unplug one during capture and record whether reconnecting refreshes the layout. |
 | Service-less installation | Test fresh approval and reconnection separately. Record the RemoteDesktop portal version and whether the desktop asks again. |
