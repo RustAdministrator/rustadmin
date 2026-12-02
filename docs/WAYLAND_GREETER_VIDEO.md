@@ -30,6 +30,8 @@ loginctl show-session "$session" -p Class -p Type -p Seat -p Remote
 
 The expected result is `Class=greeter`, `Type=wayland`, `Seat=seat0` and `Remote=no`. Connect with a viewer using the normal RustAdmin authentication. For the AMD host the viewer should show the greeter clock on `DP-1` and update as the minute changes. Verify that keyboard and mouse in the viewer have no effect during the video-only trial.
 
+The first test with revision 289 reached the physical Wayland greeter, and the host captured and sent 1920×1080 frames using hardware AV1. The viewer reported that video was unavailable. Revision 290 limits the greeter connection to software VP9 for the next test. The installed 289 companion is compatible with revision 290.
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.

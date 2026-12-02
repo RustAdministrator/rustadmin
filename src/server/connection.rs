@@ -4797,8 +4797,12 @@ impl Connection {
             res.set_peer_info(pi);
             self.update_codec_on_login();
         } else {
-            let supported_encoding =
-                supported_encoding_with_movie_mode(scrap::codec::Encoder::supported_encoding());
+            let supported_encoding = if greeter_display.is_some() {
+                // VP9 is the baseline codec and has no flag in SupportedEncoding.
+                SupportedEncoding::default()
+            } else {
+                supported_encoding_with_movie_mode(scrap::codec::Encoder::supported_encoding())
+            };
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
             pi.encoding = Some(supported_encoding).into();
@@ -5674,6 +5678,19 @@ impl Connection {
 
     fn update_codec_on_login(&mut self) {
         use scrap::codec::{Encoder, EncodingUpdate::*};
+        #[cfg(target_os = "linux")]
+        if self.greeter_view {
+            let feedback = self
+                .lr
+                .option
+                .as_ref()
+                .and_then(|option| option.supported_decoding.as_ref())
+                .is_some_and(|decoding| decoding.video_feedback);
+            self.set_video_feedback_capability(feedback);
+            Encoder::update(NewOnlyVP9(self.inner.id()));
+            log::info!("Physical GDM greeter video uses software VP9");
+            return;
+        }
         if let Some(o) = self.lr.clone().option.as_ref() {
             if let Some(q) = o.supported_decoding.clone().take() {
                 log::info!(
