@@ -2,11 +2,15 @@ use crate::{
     wayland::{capturable::*, *},
     Frame, TraitCapturer,
 };
-use std::{io, sync::RwLock, time::Duration};
+use std::{
+    io,
+    sync::RwLock,
+    time::{Duration, Instant},
+};
 
 use super::x11::PixelBuffer;
 
-pub struct Capturer(Display, Box<dyn Recorder>, Vec<u8>);
+pub struct Capturer(Display, Box<dyn Recorder>, Instant);
 
 lazy_static::lazy_static! {
     static ref MAP_ERR: RwLock<Option<fn(err: String)-> io::Error>> = Default::default();
@@ -40,7 +44,7 @@ fn map_display_error(err: Box<dyn std::error::Error>) -> io::Error {
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
         let r = display.0.recorder(false).map_err(map_err)?;
-        Ok(Capturer(display, r, Default::default()))
+        Ok(Capturer(display, r, Instant::now()))
     }
 
     pub fn width(&self) -> usize {
@@ -54,6 +58,13 @@ impl Capturer {
 
 impl TraitCapturer for Capturer {
     fn frame<'a>(&'a mut self, timeout: Duration) -> io::Result<Frame<'a>> {
+        let now = Instant::now();
+        if now >= self.2 {
+            self.2 = now + Duration::from_millis(250);
+            if let Some(closed) = self.0.closed_session() {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, closed));
+            }
+        }
         match self.1.capture(timeout.as_millis() as _).map_err(map_err)? {
             PixelProvider::BGR0(w, h, x) => Ok(Frame::PixelBuffer(PixelBuffer::new(
                 x,
@@ -73,9 +84,18 @@ impl TraitCapturer for Capturer {
     }
 }
 
+#[derive(Clone)]
 pub struct Display(pub(crate) pipewire::PipeWireCapturable);
 
 impl Display {
+    fn closed_session(&self) -> Option<pipewire::ScreenCastClosed> {
+        self.0.closed_session()
+    }
+
+    pub fn session_closed(&self) -> bool {
+        self.0.closed_session().is_some()
+    }
+
     pub fn primary() -> io::Result<Display> {
         let mut all = Display::all()?;
         if all.is_empty() {

@@ -1,12 +1,12 @@
 use super::*;
-use hbb_common::{allow_err, anyhow, platform::linux::DISTRO};
+use hbb_common::{allow_err, anyhow::anyhow, platform::linux::DISTRO};
 use scrap::{
     is_cursor_embedded, set_map_err,
     wayland::pipewire::{fill_displays, try_fix_logical_size, PORTAL_NO_REPLY},
-    Capturer, Display, Frame, TraitCapturer,
+    Capturer, Display, WaylandDisplay,
 };
-use std::collections::HashMap;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 
 use crate::{
     client::{
@@ -17,7 +17,7 @@ use crate::{
 };
 
 lazy_static::lazy_static! {
-    static ref CAP_DISPLAY_INFO: RwLock<HashMap<usize, u64>> = RwLock::new(HashMap::new());
+    static ref CAP_DISPLAY_INFO: RwLock<Option<CapDisplayInfo>> = RwLock::new(None);
     static ref LOG_SCRAP_COUNT: Mutex<u32> = Mutex::new(0);
     static ref ACTIVE_DISPLAY_COUNT: RwLock<usize> = RwLock::new(0);
 }
@@ -26,18 +26,16 @@ pub fn init() {
     set_map_err(map_err_scrap);
 }
 
-pub(super) fn increment_active_display_count() -> usize {
-    let mut count = ACTIVE_DISPLAY_COUNT.write().unwrap();
-    *count += 1;
-    *count
+pub(super) fn start_capture() {
+    *ACTIVE_DISPLAY_COUNT.write().unwrap() += 1;
 }
 
-pub(super) fn decrement_active_display_count() -> usize {
+pub(super) fn finish_capture() {
     let mut count = ACTIVE_DISPLAY_COUNT.write().unwrap();
-    if *count > 0 {
-        *count -= 1;
+    *count -= 1;
+    if *count == 0 {
+        clear();
     }
-    *count
 }
 
 fn map_err_scrap(err: String) -> io::Error {
@@ -82,27 +80,49 @@ fn try_log(err: &String) {
     *lock_count += 1;
 }
 
-struct CapturerPtr(*mut Capturer);
-
-impl Clone for CapturerPtr {
-    fn clone(&self) -> Self {
-        Self(self.0)
-    }
-}
-
-impl TraitCapturer for CapturerPtr {
-    fn frame<'a>(&'a mut self, timeout: std::time::Duration) -> std::io::Result<Frame<'a>> {
-        unsafe { (*self.0).frame(timeout) }
-    }
-}
-
 struct CapDisplayInfo {
-    rects: Vec<((i32, i32), usize, usize)>,
+    sources: Vec<WaylandDisplay>,
     displays: Vec<DisplayInfo>,
-    num: usize,
     primary: usize,
-    current: usize,
-    capturer: CapturerPtr,
+}
+
+impl CapDisplayInfo {
+    fn is_open(&self) -> bool {
+        self.sources
+            .first()
+            .is_some_and(|display| !display.session_closed())
+    }
+}
+
+pub(super) fn physical_session_locked() -> bool {
+    let Ok(process) = std::fs::metadata("/proc/self") else {
+        return false;
+    };
+    let Ok(seat) = std::process::Command::new("loginctl")
+        .args(["show-seat", "seat0", "-p", "ActiveSession", "--value"])
+        .output()
+    else {
+        return false;
+    };
+    let session = String::from_utf8_lossy(&seat.stdout);
+    let session = session.trim();
+    if !seat.status.success() || session.is_empty() {
+        return false;
+    }
+    let Ok(properties) = std::process::Command::new("loginctl")
+        .args(["show-session", session, "-p", "User", "-p", "Type", "-p", "LockedHint"])
+        .output()
+    else {
+        return false;
+    };
+    if !properties.status.success() {
+        return false;
+    }
+    let properties = String::from_utf8_lossy(&properties.stdout);
+    properties.lines().any(|line| {
+        line.strip_prefix("User=").and_then(|uid| uid.parse().ok()) == Some(process.uid())
+    }) && properties.lines().any(|line| line == "Type=wayland")
+        && properties.lines().any(|line| line == "LockedHint=yes")
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -111,29 +131,33 @@ pub(super) async fn ensure_inited() -> ResultType<()> {
 }
 
 pub(super) fn is_inited() -> Option<Message> {
-    if is_x11() {
-        None
-    } else {
-        if CAP_DISPLAY_INFO.read().unwrap().is_empty() {
-            let mut msg_out = Message::new();
-            let res = MessageBox {
-                msgtype: "nook-nocancel-hasclose".to_owned(),
-                title: "Wayland".to_owned(),
-                text: "Starting screen sharing. If a prompt appears on the remote desktop, select the screen to share.".to_owned(),
-                link: "".to_owned(),
-                ..Default::default()
-            };
-            msg_out.set_message_box(res);
-            Some(msg_out)
-        } else {
-            None
-        }
+    if is_x11() || capture_ready() || physical_session_locked() {
+        return None;
     }
+    let mut msg_out = Message::new();
+    msg_out.set_message_box(MessageBox {
+        msgtype: "nook-nocancel-hasclose".to_owned(),
+        title: "Wayland".to_owned(),
+        text: "Starting screen sharing. If a prompt appears on the remote desktop, select the screen to share.".to_owned(),
+        ..Default::default()
+    });
+    Some(msg_out)
+}
+
+pub(super) fn capture_ready() -> bool {
+    CAP_DISPLAY_INFO
+        .read()
+        .unwrap()
+        .as_ref()
+        .is_some_and(CapDisplayInfo::is_open)
 }
 
 pub(super) async fn check_init() -> ResultType<()> {
     if !is_x11() {
-        if CAP_DISPLAY_INFO.read().unwrap().is_empty() {
+        if !capture_ready() {
+            if physical_session_locked() {
+                bail!(crate::client::WAYLAND_DESKTOP_LOCKED);
+            }
             if crate::input_service::wayland_use_uinput() {
                 if let Some((minx, maxx, miny, maxy)) =
                     scrap::wayland::display::get_desktop_rect_for_uinput()
@@ -154,7 +178,8 @@ pub(super) async fn check_init() -> ResultType<()> {
             }
 
             let mut lock = CAP_DISPLAY_INFO.write().unwrap();
-            if lock.is_empty() {
+            if !lock.as_ref().is_some_and(CapDisplayInfo::is_open) {
+                *lock = None;
                 let mut all = Display::all()?;
                 log::debug!("Initializing displays with fill_displays()");
                 {
@@ -164,48 +189,27 @@ pub(super) async fn check_init() -> ResultType<()> {
                 }
                 log::debug!("Attempting to fix logical size with try_fix_logical_size()");
                 try_fix_logical_size(&mut all);
-                let num = all.len();
                 let primary = super::display_service::get_primary_2(&all);
                 let mut displays = super::display_service::describe_displays(&all);
-
-                let mut rects: Vec<((i32, i32), usize, usize)> = Vec::new();
-                for d in &all {
-                    rects.push((d.origin(), d.width(), d.height()));
+                let mut sources = Vec::with_capacity(all.len());
+                for display in all {
+                    let Display::WAYLAND(display) = display else {
+                        bail!("Expected a Wayland display");
+                    };
+                    sources.push(display);
                 }
-
-                log::debug!(
-                    "#displays={}, primary={}, rects: {:?}, cpus={}/{}",
-                    num,
-                    primary,
-                    rects,
-                    num_cpus::get_physical(),
-                    num_cpus::get()
-                );
-
-                // Publish the set together so a failed recorder leaves the cache empty for retry.
-                let mut capturers = Vec::with_capacity(num);
-                for (idx, display) in all.into_iter().enumerate() {
-                    let capturer = Capturer::new(display)
-                        .with_context(|| format!("Failed to create capturer for display {}", idx))?;
-                    capturers.push(Box::new(capturer));
+                if sources.is_empty() {
+                    bail!("No Wayland displays are available");
                 }
-
-                super::display_service::publish_displays(&displays);
                 for display in &mut displays {
                     display.cursor_embedded = is_cursor_embedded();
                 }
-                for (idx, capturer) in capturers.into_iter().enumerate() {
-                    let cap_display_info = Box::into_raw(Box::new(CapDisplayInfo {
-                        rects: rects.clone(),
-                        displays: displays.clone(),
-                        num,
-                        primary,
-                        current: idx,
-                        capturer: CapturerPtr(Box::into_raw(capturer)),
-                    }));
-
-                    lock.insert(idx, cap_display_info as u64);
-                }
+                super::display_service::publish_displays(&displays);
+                *lock = Some(CapDisplayInfo {
+                    sources,
+                    displays,
+                    primary,
+                });
             }
         }
     }
@@ -213,16 +217,15 @@ pub(super) async fn check_init() -> ResultType<()> {
 }
 
 pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, usize)> {
+    if physical_session_locked() {
+        bail!(crate::client::WAYLAND_DESKTOP_LOCKED);
+    }
     check_init().await?;
     // Keep one cache read guard so display hot-plug cannot split the list and
     // primary index across different snapshots.
     let cap_map = CAP_DISPLAY_INFO.read().unwrap();
-    if let Some(addr) = cap_map.values().next() {
-        let cap_display_info: *const CapDisplayInfo = *addr as _;
-        unsafe {
-            let cap_display_info = &*cap_display_info;
-            Ok((cap_display_info.displays.clone(), cap_display_info.primary))
-        }
+    if let Some(info) = cap_map.as_ref() {
+        Ok((info.displays.clone(), info.primary))
     } else {
         bail!("Failed to get capturer display info");
     }
@@ -232,15 +235,7 @@ pub fn clear() {
     if is_x11() {
         return;
     }
-    let mut write_lock = CAP_DISPLAY_INFO.write().unwrap();
-    for (_, addr) in write_lock.iter() {
-        let cap_display_info: *mut CapDisplayInfo = *addr as _;
-        unsafe {
-            let _box_capturer = Box::from_raw((*cap_display_info).capturer.0);
-            let _box_cap_display_info = Box::from_raw(cap_display_info);
-        }
-    }
-    write_lock.clear();
+    *CAP_DISPLAY_INFO.write().unwrap() = None;
 }
 
 pub(super) fn get_capturer_for_display(
@@ -249,29 +244,27 @@ pub(super) fn get_capturer_for_display(
     if is_x11() {
         bail!("Do not call this function if not wayland");
     }
-    let cap_map = CAP_DISPLAY_INFO.read().unwrap();
-    if let Some(addr) = cap_map.get(&display_idx) {
-        let cap_display_info: *const CapDisplayInfo = *addr as _;
-        unsafe {
-            let cap_display_info = &*cap_display_info;
-            let rect = cap_display_info.rects[cap_display_info.current];
-            Ok(super::video_service::CapturerInfo {
-                origin: rect.0,
-                width: rect.1,
-                height: rect.2,
-                ndisplay: cap_display_info.num,
-                current: cap_display_info.current,
-                privacy_mode_id: 0,
-                _capturer_privacy_mode_id: 0,
-                capturer: Box::new(cap_display_info.capturer.clone()),
-            })
-        }
-    } else {
-        bail!(
-            "Failed to get capturer display info for display {}",
-            display_idx
-        );
-    }
+    // Serialize pipeline startup. Each video service owns its own recorder,
+    // so invalidating the snapshot cannot drop a recorder used by another thread.
+    let cache = CAP_DISPLAY_INFO.write().unwrap();
+    let (info, source) = cache
+        .as_ref()
+        .and_then(|info| info.sources.get(display_idx).map(|source| (info, source)))
+        .ok_or_else(|| anyhow!("Failed to get capturer display info for display {display_idx}"))?;
+    let display = Display::WAYLAND(source.clone());
+    let (origin, width, height) = (display.origin(), display.width(), display.height());
+    let capturer = Capturer::new(display)
+        .with_context(|| format!("Failed to create capturer for display {display_idx}"))?;
+    Ok(super::video_service::CapturerInfo {
+        origin,
+        width,
+        height,
+        ndisplay: info.sources.len(),
+        current: display_idx,
+        privacy_mode_id: 0,
+        _capturer_privacy_mode_id: 0,
+        capturer: Box::new(capturer),
+    })
 }
 
 pub fn common_get_error() -> String {

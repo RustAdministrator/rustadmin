@@ -1153,6 +1153,27 @@ class FfiModel with ChangeNotifier {
       msgBox(sessionId, 'info', title, text, link, dialogManager);
       return;
     }
+    if (fromPeer && type == 'custom-nook-nocancel-hasclose-wayland-capture') {
+      final tag = '$sessionId-$type';
+      dialogManager.dismissByTag(tag);
+      parent.target?.inputModel.setRelativeMouseMode(false);
+      dialogManager.show(
+        (setState, close, context) => ColoredBox(
+          color: Theme.of(context).scaffoldBackgroundColor,
+          child: Center(
+            child: CustomAlertDialog(
+              title: null,
+              content: msgboxContent(type, title, text),
+              actions: [
+                dialogButton('Disconnect', onPressed: closeConnection),
+              ],
+            ),
+          ),
+        ),
+        tag: tag,
+      );
+      return;
+    }
 
     void rejectSecurityPrompt({required bool pairing}) {
       () async {

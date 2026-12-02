@@ -417,6 +417,7 @@ pub struct Remote<T: InvokeUiSession> {
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
     video_threads: HashMap<usize, VideoThread>,
+    wayland_capture_paused: bool,
     chroma: Arc<RwLock<Option<Chroma>>>,
     last_record_state: bool,
     sent_close_reason: bool,
@@ -493,6 +494,7 @@ impl<T: InvokeUiSession> Remote<T> {
             elevation_requested: false,
             peer_info: Default::default(),
             video_threads: Default::default(),
+            wayland_capture_paused: false,
             chroma: Default::default(),
             last_record_state: false,
             sent_close_reason: false,
@@ -3036,6 +3038,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 activation_generation,
                             } => (first_for_display, stream_changed, activation_generation),
                         };
+                    if first_for_display && has_keyframe && self.wayland_capture_paused {
+                        self.wayland_capture_paused = false;
+                        self.handler
+                            .cancel_msgbox(client::WAYLAND_CAPTURE_PAUSED_TYPE);
+                    }
                     if first_for_display {
                         log::info!(
                             "diag first video frame received for display activation: connection_generation={}, aggregate_generation={}, display={}, activation_generation={}, stream_id={}, frame_id={}, stream_changed={}, capture_ms={}, format={:?}, payload_bytes={}, frame_count={}, keyframe={}",
@@ -4120,6 +4127,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::MessageBox(msgbox)) => {
                     if !msgbox.link.is_empty() {
                         log::warn!("Message box ignored external link");
+                    }
+                    if msgbox.msgtype == client::WAYLAND_CAPTURE_PAUSED_TYPE {
+                        self.wayland_capture_paused = true;
                     }
                     // The text is the peer's own: tagged as such for the UI.
                     self.handler

@@ -41,7 +41,11 @@ Development and testing use the AMD host directly, with SSH available across gra
 
 After `sudo loginctl unlock-session 12`, the user confirmed RustAdmin access recovered. Logind still showed the same session on `seat0` with `LockedHint=no`, and Mutter accepted a new capture session request. Use the current `ActiveSession` from `loginctl show-seat seat0` if the host has since started a new session.
 
-The next RustAdmin change is to detect when the portal closes an active capture session and replace the frozen image with a status message. After GNOME unlocks the desktop, retry capture using the saved permission. The test is a single viewer connection that displays the status at lock and shows live frames from `DP-1` after unlock. A separate test with a stationary desktop should keep the connection healthy. [Portal session lifecycle](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html#closed)
+### Desktop lock recovery in revision 288
+
+The installed host watches for the ScreenCast portal's `Closed` signal for the active session. A fresh connection while the physical Wayland session is locked gets an unlock message. An existing Flutter viewer on revision 288 covers its stale frame with a pause message. After unlock, the host tries once to recreate capture with the existing restore token. The viewer dismisses the message when it receives the first keyframe of the new stream. If sharing stops while the desktop is unlocked, the viewer asks for a new connection. [Portal session lifecycle](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html#closed)
+
+On the AMD host, test revision 288 with one viewer and an SSH terminal open. Leave the desktop stationary first, then lock the physical session and check that the existing viewer shows the pause message. Use the current `seat0` session ID for `sudo loginctl unlock-session <id>`. Keep the same viewer open and check for live frames from `DP-1` after unlock. Run logout separately when testing the GDM greeter.
 
 ## Verification on a physical GNOME desktop
 

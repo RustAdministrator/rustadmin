@@ -103,6 +103,106 @@ pub struct RdpSessionInfo {
     pub session: dbus::Path<'static>,
     pub is_support_restore_token: bool,
     pub resolution: Arc<Mutex<Option<(usize, usize)>>>,
+    capture_session: Option<Arc<CaptureSession>>,
+}
+
+const PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_SESSION_INTERFACE: &str = "org.freedesktop.portal.Session";
+
+struct CaptureSession {
+    conn: Arc<SyncConnection>,
+    events: Mutex<CaptureSessionEvents>,
+    restore_result: Mutex<Option<bool>>,
+}
+
+struct CaptureSessionEvents {
+    closed: bool,
+    close_events: mpsc::Receiver<()>,
+}
+
+impl CaptureSession {
+    fn listen_for_close(
+        conn: &SyncConnection,
+        path: dbus::Path<'static>,
+    ) -> Result<mpsc::Receiver<()>, dbus::Error> {
+        let (closed, close_events) = mpsc::channel();
+        let bus = conn.with_proxy(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            Duration::from_secs(1),
+        );
+        let (owner,): (String,) =
+            bus.method_call("org.freedesktop.DBus", "GetNameOwner", (PORTAL_BUS_NAME,))?;
+        let mut rule = MatchRule::new_signal(PORTAL_SESSION_INTERFACE, "Closed");
+        rule.sender = Some(owner.into());
+        rule.strict_sender = true;
+        rule.path = Some(path);
+        conn.add_match(rule, move |_: (PropMap,), _, _| {
+            let _ = closed.send(());
+            false
+        })?;
+        Ok(close_events)
+    }
+
+    fn new(conn: Arc<SyncConnection>, close_events: mpsc::Receiver<()>) -> Self {
+        Self {
+            conn,
+            events: Mutex::new(CaptureSessionEvents {
+                closed: false,
+                close_events,
+            }),
+            restore_result: Mutex::new(None),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        let mut events = self.events.lock().unwrap();
+        // This connection belongs to ScreenCast, so only this watcher processes
+        // it after setup. RemoteDesktop also uses its connection for input.
+        for _ in 0..16 {
+            if events.close_events.try_recv().is_ok() {
+                events.closed = true;
+                break;
+            }
+            if events.closed {
+                break;
+            }
+            match self.conn.process(Duration::ZERO) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) => events.closed = true,
+            }
+        }
+        events.closed
+    }
+}
+
+#[derive(Clone)]
+pub struct ScreenCastClosed(Arc<CaptureSession>);
+
+impl ScreenCastClosed {
+    pub fn try_restore_once(&self, restore: impl FnOnce() -> bool) -> bool {
+        *self
+            .0
+            .restore_result
+            .lock()
+            .unwrap()
+            .get_or_insert_with(restore)
+    }
+}
+
+impl std::fmt::Display for ScreenCastClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The Wayland screen sharing session closed.")
+    }
+}
+
+impl Error for ScreenCastClosed {}
+
+impl std::fmt::Debug for ScreenCastClosed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ScreenCastClosed")
+    }
 }
 #[derive(Debug, Clone, Copy)]
 pub struct PwStreamInfo {
@@ -157,6 +257,7 @@ pub struct PipeWireCapturable {
     pub position: (i32, i32),
     pub logical_size: (usize, usize),
     pub physical_size: (usize, usize),
+    capture_session: Option<Arc<CaptureSession>>,
 }
 
 impl PipeWireCapturable {
@@ -165,6 +266,7 @@ impl PipeWireCapturable {
         fd: OwnedFd,
         resolution: Arc<Mutex<Option<(usize, usize)>>>,
         stream: &PwStreamInfo,
+        capture_session: Option<Arc<CaptureSession>>,
     ) -> Self {
         // alternative to get screen resolution as stream.size is not always correct ex: on fractional scaling
         // https://github.com/rustdesk/rustdesk/issues/6116#issuecomment-1817724244
@@ -177,6 +279,7 @@ impl PipeWireCapturable {
             position: stream.position,
             logical_size: stream.size,
             physical_size: (0, 0),
+            capture_session: None,
         })
         .unwrap_or(stream.size);
         *resolution.lock().unwrap() = Some(physical_size);
@@ -189,7 +292,15 @@ impl PipeWireCapturable {
             position: stream.position,
             logical_size: stream.size,
             physical_size,
+            capture_session,
         }
+    }
+
+    pub(crate) fn closed_session(&self) -> Option<ScreenCastClosed> {
+        self.capture_session
+            .as_ref()
+            .filter(|session| session.is_closed())
+            .map(|session| ScreenCastClosed(session.clone()))
     }
 }
 
@@ -642,22 +753,23 @@ const RESTORE_TOKEN: &str = "restore_token";
 const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
 
+pub fn can_restore_screencast() -> bool {
+    is_server_running() && !config::LocalConfig::get_option(RESTORE_TOKEN_CONF_KEY).is_empty()
+}
+
 pub fn get_available_cursor_modes() -> Result<u32, dbus::Error> {
     let conn = SyncConnection::new_session()?;
     let portal = get_portal(&conn);
     portal.available_cursor_modes()
 }
 
+struct CreatedPortalSession {
+    path: dbus::Path<'static>,
+    close_events: Option<mpsc::Receiver<()>>,
+}
+
 // mostly inspired by https://gitlab.gnome.org/-/snippets/39
-pub fn request_remote_desktop(
-    capture_cursor: bool,
-) -> ResultType<(
-    SyncConnection,
-    OwnedFd,
-    Vec<PwStreamInfo>,
-    dbus::Path<'static>,
-    bool,
-)> {
+fn request_remote_desktop(capture_cursor: bool) -> ResultType<RdpSessionInfo> {
     unsafe {
         if !INIT {
             gstreamer::init()?;
@@ -672,7 +784,7 @@ pub fn request_remote_desktop(
     let streams: Arc<Mutex<Vec<PwStreamInfo>>> = Arc::new(Mutex::new(Vec::new()));
     let streams_res = streams.clone();
     let (failure, failure_res) = mpsc::channel();
-    let session: Arc<Mutex<Option<dbus::Path>>> = Arc::new(Mutex::new(None));
+    let session = Arc::new(Mutex::new(None::<CreatedPortalSession>));
     let session_res = session.clone();
     args.insert(
         "session_handle_token".to_string(),
@@ -726,6 +838,15 @@ pub fn request_remote_desktop(
         if fd_res.lock().unwrap().is_some() {
             break;
         }
+        if session_res
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|session| session.close_events.as_ref())
+            .is_some_and(|events| events.try_recv().is_ok())
+        {
+            bail!("The Wayland screen sharing session closed during setup.");
+        }
 
         if Instant::now() >= deadline {
             return Err(io::Error::new(
@@ -736,18 +857,24 @@ pub fn request_remote_desktop(
     }
     let fd_res = fd_res.lock().unwrap();
     let streams_res = streams_res.lock().unwrap();
-    let session_res = session_res.lock().unwrap();
+    let session_res = session_res.lock().unwrap().take();
 
     if let Some(fd_res) = fd_res.clone() {
-        if let Some(session) = session_res.clone() {
+        if let Some(session) = session_res {
             if !streams_res.is_empty() {
-                return Ok((
+                let conn = Arc::new(conn);
+                let capture_session = session
+                    .close_events
+                    .map(|events| Arc::new(CaptureSession::new(conn.clone(), events)));
+                return Ok(RdpSessionInfo {
                     conn,
-                    fd_res,
-                    streams_res.clone(),
-                    session,
+                    fd: fd_res,
+                    streams: streams_res.clone(),
+                    session: session.path,
                     is_support_restore_token,
-                ));
+                    resolution: Arc::new(Mutex::new(None)),
+                    capture_session,
+                });
             }
         }
     }
@@ -757,7 +884,7 @@ pub fn request_remote_desktop(
 fn on_create_session_response(
     fd: Arc<Mutex<Option<OwnedFd>>>,
     streams: Arc<Mutex<Vec<PwStreamInfo>>>,
-    session: Arc<Mutex<Option<dbus::Path<'static>>>>,
+    session: Arc<Mutex<Option<CreatedPortalSession>>>,
     failure: mpsc::Sender<io::Error>,
     is_support_restore_token: bool,
     capture_cursor: bool,
@@ -780,7 +907,12 @@ fn on_create_session_response(
             Ok(session) => session,
             Err(_) => return Err(Box::new(DBusError("Failed to lock session.".into()))),
         };
-        session.replace(ses.clone());
+        let close_events = if is_server_running() && !capture_cursor {
+            Some(CaptureSession::listen_for_close(c, ses.clone())?)
+        } else {
+            None
+        };
+        session.replace(CreatedPortalSession { path: ses.clone(), close_events });
 
         let portal = get_portal(c);
         let mut args: PropMap = HashMap::new();
@@ -983,22 +1115,21 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
         Err(err) => return Err(Box::new(err)),
     };
 
+    if rdp_connection.as_ref().is_some_and(|info| {
+        info.capture_session
+            .as_ref()
+            .is_some_and(|session| session.is_closed())
+    }) {
+        *rdp_connection = None;
+        clear_wayland_displays_cache();
+        HAS_POSITION_ATTR.store(false, Ordering::SeqCst);
+    }
+
     if rdp_connection.is_none() {
         // Preserve the concrete error so callers can distinguish cancellation and timeout.
-        let (conn, fd, streams, session, is_support_restore_token) =
-            request_remote_desktop(false).map_err(|err| -> Box<dyn Error> {
-                err.reallocate_into_boxed_dyn_error_without_backtrace()
-            })?;
-        let conn = Arc::new(conn);
-
-        let rdp_info = RdpSessionInfo {
-            conn,
-            streams,
-            fd,
-            session,
-            is_support_restore_token,
-            resolution: Arc::new(Mutex::new(None)),
-        };
+        let rdp_info = request_remote_desktop(false).map_err(|err| -> Box<dyn Error> {
+            err.reallocate_into_boxed_dyn_error_without_backtrace()
+        })?;
         *rdp_connection = Some(rdp_info);
     }
 
@@ -1018,6 +1149,7 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
                 rdp_info.fd.clone(),
                 rdp_info.resolution.clone(),
                 s,
+                rdp_info.capture_session.clone(),
             )
         })
         .collect())
@@ -1393,9 +1525,8 @@ fn fill_multi_matched_positions_cursor(
 ) -> ResultType<()> {
     // This creates a new remote desktop session for cursor-based position detection.
     // The session is temporary, used only for disambiguation, and is dropped after detection completes.
-    let (conn, fd, streams_with_cursor, _session, _is_support_restore_token) =
+    let RdpSessionInfo { conn, fd, streams: streams_with_cursor, .. } =
         request_remote_desktop(true)?;
-    let conn = Arc::new(conn);
 
     let mut matched_indices = Vec::new();
     const CAPTURE_TIMEOUT_MS: u64 = 1_000;
@@ -1459,6 +1590,7 @@ fn fill_multi_matched_positions_cursor(
                     position: pw_stream_with_cursor.position,
                     logical_size: pw_stream_with_cursor.size,
                     physical_size: (0, 0),
+                    capture_session: None,
                 })?;
                 // Take first frame and copy owned buffer to avoid borrow across second capture
                 let (is_bgr, w, first_buf): (bool, usize, Vec<u8>) =
@@ -1620,5 +1752,51 @@ mod tests {
         assert!(!crop_fits(Some((0, 0, 100, 0)), 1920, 1080));
         // Numbers a broken source could send.
         assert!(!crop_fits(Some((u32::MAX, 0, u32::MAX, 1)), 1920, 1080));
+    }
+
+    #[test]
+    #[ignore = "run under dbus-run-session to use a private D-Bus"]
+    fn wayland_capture_session_tracks_only_the_portals_closed_signal() {
+        use super::{CaptureSession, ScreenCastClosed, PORTAL_BUS_NAME, PORTAL_SESSION_INTERFACE};
+        use dbus::{arg::PropMap, blocking::SyncConnection, channel::Sender, Message, Path};
+        use std::{
+            sync::Arc,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let portal = SyncConnection::new_session().unwrap();
+        portal
+            .request_name(PORTAL_BUS_NAME, false, false, true)
+            .unwrap();
+        let client = Arc::new(SyncConnection::new_session().unwrap());
+        let unrelated = SyncConnection::new_session().unwrap();
+        let session = Path::from("/org/freedesktop/portal/desktop/session/test/current");
+        let other = Path::from("/org/freedesktop/portal/desktop/session/test/other");
+        let close_events = CaptureSession::listen_for_close(&client, session.clone()).unwrap();
+        let watched = CaptureSession::new(client.clone(), close_events);
+
+        let send_closed = |sender: &SyncConnection, path: &Path<'_>| {
+            let mut signal =
+                Message::signal(path, &PORTAL_SESSION_INTERFACE.into(), &"Closed".into())
+                    .append1(PropMap::new());
+            signal.set_destination(Some(client.unique_name()));
+            sender.send(signal).unwrap();
+        };
+        for (sender, path) in [(&portal, other), (&unrelated, session.clone())] {
+            send_closed(sender, &path);
+        }
+        assert!(!watched.is_closed());
+
+        send_closed(&portal, &session);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !watched.is_closed() {
+            assert!(Instant::now() < deadline, "portal close signal was not observed");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(watched.is_closed());
+        let closed = ScreenCastClosed(Arc::new(watched));
+        assert!(closed.try_restore_once(|| true));
+        assert!(closed.clone().try_restore_once(|| panic!("duplicate restore attempt")));
     }
 }

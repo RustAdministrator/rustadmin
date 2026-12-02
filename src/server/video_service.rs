@@ -1364,8 +1364,101 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         idx,
         source,
     };
+    #[cfg(target_os = "linux")]
+    if source.is_monitor() && !is_x11() {
+        let mut recovery = None;
+        GenericService::run(&vs, move |vs| run_wayland(vs, &mut recovery));
+        return vs.sp;
+    }
     GenericService::run(&vs, run);
     vs.sp
+}
+
+#[cfg(target_os = "linux")]
+enum WaylandRecovery {
+    AfterUnlock(scrap::wayland::pipewire::ScreenCastClosed),
+    AfterNewCapture,
+}
+
+#[cfg(target_os = "linux")]
+fn run_wayland(vs: VideoService, recovery: &mut Option<WaylandRecovery>) -> ResultType<()> {
+    use super::wayland::{capture_ready, ensure_inited, physical_session_locked};
+    use crate::client::{WAYLAND_CAPTURE_STOPPED, WAYLAND_DESKTOP_LOCKED};
+    use scrap::wayland::pipewire::{can_restore_screencast, ScreenCastClosed};
+    use std::io;
+
+    while vs.active() && vs.has_subscribes() {
+        match recovery.as_ref() {
+            Some(WaylandRecovery::AfterUnlock(_)) if physical_session_locked() => {}
+            Some(WaylandRecovery::AfterUnlock(closed)) => {
+                if closed.try_restore_once(|| {
+                    if !can_restore_screencast() {
+                        return false;
+                    }
+                    match ensure_inited() {
+                        Ok(()) => true,
+                        Err(err) => {
+                            log::warn!("Could not resume Wayland screen sharing: {err}");
+                            false
+                        }
+                    }
+                }) {
+                    break;
+                }
+                send_wayland_capture_status(&vs.sp, WAYLAND_CAPTURE_STOPPED);
+                *recovery = Some(WaylandRecovery::AfterNewCapture);
+            }
+            Some(WaylandRecovery::AfterNewCapture) if !capture_ready() => {}
+            _ => break,
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    *recovery = None;
+    if !vs.active() || !vs.has_subscribes() {
+        return Ok(());
+    }
+
+    let Err(err) = run(vs.clone()) else {
+        return Ok(());
+    };
+    let Some(closed) = err.chain().find_map(|cause| {
+        cause.downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .and_then(|source| source.downcast_ref::<ScreenCastClosed>())
+    }) else {
+        return Err(err);
+    };
+    // GNOME closes the session while entering the lock screen. Give
+    // logind time to publish LockedHint before classifying the closure.
+    let until = Instant::now() + Duration::from_millis(600);
+    while vs.active() && vs.has_subscribes() {
+        if physical_session_locked() {
+            send_wayland_capture_status(&vs.sp, WAYLAND_DESKTOP_LOCKED);
+            *recovery = Some(WaylandRecovery::AfterUnlock(closed.clone()));
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            send_wayland_capture_status(&vs.sp, WAYLAND_CAPTURE_STOPPED);
+            *recovery = Some(WaylandRecovery::AfterNewCapture);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn send_wayland_capture_status(service: &GenericService, text: &str) {
+    use crate::client::{WAYLAND_CAPTURE_PAUSED_TITLE, WAYLAND_CAPTURE_PAUSED_TYPE};
+
+    let mut message = Message::new();
+    message.set_message_box(MessageBox {
+        msgtype: WAYLAND_CAPTURE_PAUSED_TYPE.to_owned(),
+        title: WAYLAND_CAPTURE_PAUSED_TITLE.to_owned(),
+        text: text.to_owned(),
+        ..Default::default()
+    });
+    service.send(message);
 }
 
 #[cfg(any(windows, test))]
@@ -3518,24 +3611,17 @@ fn try_set_gdi_fallback(c: &mut CapturerInfo, reason: &str) -> bool {
 
 fn run(vs: VideoService) -> ResultType<()> {
     let mut _raii = Raii::new(vs.source, vs.idx, vs.sp.name());
-    // Restore the capturers for all approved Wayland displays if the previous session cleared them.
     #[cfg(target_os = "linux")]
-    super::wayland::ensure_inited()?;
-    #[cfg(target_os = "linux")]
-    let _wayland_call_on_ret = {
-        // Increment active display count when starting
-        let _display_count = super::wayland::increment_active_display_count();
-
-        SimpleCallOnReturn {
+    let _wayland_call_on_ret = if vs.source.is_monitor() && !is_x11() {
+        super::wayland::start_capture();
+        let cleanup = SimpleCallOnReturn {
             b: true,
-            f: Box::new(|| {
-                // Decrement active display count and only clear if this was the last display
-                let remaining_count = super::wayland::decrement_active_display_count();
-                if remaining_count == 0 {
-                    super::wayland::clear();
-                }
-            }),
-        }
+            f: Box::new(super::wayland::finish_capture),
+        };
+        super::wayland::ensure_inited()?;
+        Some(cleanup)
+    } else {
+        None
     };
 
     #[cfg(windows)]
@@ -3812,8 +3898,6 @@ fn run(vs: VideoService) -> ResultType<()> {
     #[cfg(windows)]
     start_uac_elevation_check();
 
-    #[cfg(target_os = "linux")]
-    let mut would_block_count = 0u32;
     let mut yuv = Vec::new();
     let mut mid_data = Vec::new();
     let mut repeat_encode_counter = 0;
@@ -4747,22 +4831,6 @@ fn run(vs: VideoService) -> ResultType<()> {
                     }
                     try_gdi += 1;
                 }
-                #[cfg(target_os = "linux")]
-                {
-                    would_block_count += 1;
-                    if !is_x11() {
-                        if would_block_count >= 100 {
-                            // to-do: Unknown reason for WouldBlock 100 times (seconds = 100 * 1 / fps)
-                            // https://github.com/rustdesk/rustdesk/blob/63e6b2f8ab51743e77a151e2b7ff18816f5fa2fb/libs/scrap/src/common/wayland.rs#L81
-                            //
-                            // Do not reset the capturer for now, as it will cause the prompt to show every few minutes.
-                            // https://github.com/rustdesk/rustdesk/issues/4276
-                            //
-                            // super::wayland::clear();
-                            // bail!("Wayland capturer none 100 times, try restart capture");
-                        }
-                    }
-                }
                 let must_repeat = if resource_mode == ResourceMode::Normal {
                     !encoder.latency_free() || reference_refresh_pending.is_some()
                 } else {
@@ -4840,6 +4908,13 @@ fn run(vs: VideoService) -> ResultType<()> {
                 }
             }
             Err(err) => {
+                #[cfg(target_os = "linux")]
+                if err
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<scrap::wayland::pipewire::ScreenCastClosed>())
+                {
+                    return Err(err.into());
+                }
                 // This check may be redundant, but it is better to be safe.
                 // The previous check in `sp.is_option_true(OPTION_REFRESH)` block may be enough.
                 if vs.source.is_monitor() {
@@ -4900,12 +4975,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 }
                 return Err(err.into());
             }
-            _ => {
-                #[cfg(target_os = "linux")]
-                {
-                    would_block_count = 0;
-                }
-            }
+            _ => {}
         }
 
         if movie_pacer.is_some() {

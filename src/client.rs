@@ -212,6 +212,12 @@ pub const REQUIRE_2FA: &'static str = "2FA Required";
 pub const LOGIN_MSG_NO_PASSWORD_ACCESS: &str = "No Password Access";
 pub const LOGIN_MSG_OFFLINE: &str = "Offline";
 pub const LOGIN_SCREEN_WAYLAND: &str = "Wayland login screen is not supported";
+pub const WAYLAND_DESKTOP_LOCKED: &str =
+    "The remote Wayland desktop is locked. Unlock it to share the screen.";
+pub const WAYLAND_CAPTURE_PAUSED_TYPE: &str = "custom-nook-nocancel-hasclose-wayland-capture";
+pub const WAYLAND_CAPTURE_PAUSED_TITLE: &str = "Wayland screen sharing paused";
+pub const WAYLAND_CAPTURE_STOPPED: &str =
+    "The desktop stopped screen sharing. Reconnect to share the screen again.";
 #[cfg(target_os = "linux")]
 pub const SCRAP_UBUNTU_HIGHER_REQUIRED: &str = "ubuntu-21-04-required";
 #[cfg(target_os = "linux")]

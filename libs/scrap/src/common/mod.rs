@@ -17,7 +17,7 @@ cfg_if! {
                 mod wayland;
                 mod x11;
                 pub use self::linux::*;
-                pub use self::wayland::set_map_err;
+                pub use self::wayland::{set_map_err, Display as WaylandDisplay};
                 pub use self::x11::PixelBuffer;
             } else {
                 mod x11;
