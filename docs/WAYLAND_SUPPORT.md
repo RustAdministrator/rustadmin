@@ -37,7 +37,7 @@ RustAdmin 287 recognizes the Wayland greeter and returns the login-screen error 
 
 For native RustAdmin support, the missing interface is an administrator-authorized way to share the physical greeter with an authenticated viewer. The first acceptance test is a live frame from the monitor on `seat0` after logout, with no graphical user logged in. Subsequent tests must cover keyboard and pointer input handled by GDM, followed by transfer of the viewer connection to the new physical user session after successful login. These are proposed integration milestones.
 
-For development, a guest console can serve as the reference display while the AMD host keeps its normal desktop session. [Set up the GNOME login-screen test VM](WAYLAND_TEST_VM.md)
+Development and testing use the AMD host directly, with SSH available across graphical session changes. On 2026-12-02, logind reported a locked Wayland user session on `seat0`, GNOME reported an active screen lock, and the kernel reported `DP-1` connected. From the desktop user's bus, Mutter rejected an empty `org.gnome.Mutter.ScreenCast.CreateSession` request with `Session creation inhibited`, before monitor selection or streaming. Both SSH and the RustAdmin service remained active. This probe tested capture availability during lock. The GDM logout observation is recorded separately below.
 
 ## Verification on a physical GNOME desktop
 
@@ -53,3 +53,5 @@ For development, a guest console can serve as the reference display while the AM
 | Service-less installation | Test fresh approval and reconnection separately. Record the RemoteDesktop portal version and whether the desktop asks again. |
 
 Use `loginctl show-seat seat0 -p ActiveSession` and then `loginctl show-session <id> -p Name -p Class -p Type -p Seat` over SSH to identify the physical session. For a capture failure, record which session owned the picker and whether the host was using the installed service. Omit restore tokens from shared logs.
+
+An [optional VM setup guide](WAYLAND_TEST_VM.md) is available for reproducing the greeter on a separate installation.
