@@ -32,6 +32,8 @@ The expected result is `Class=greeter`, `Type=wayland`, `Seat=seat0` and `Remote
 
 The first test with revision 289 reached the physical Wayland greeter, and the host captured and sent 1920×1080 frames using hardware AV1. The viewer reported that video was unavailable. Revision 290 limits the greeter connection to software VP9 for the next test. The installed 289 companion is compatible with revision 290.
 
+During the VP9 test the viewer showed black and the kernel reported `DP-1` connected with `dpms Off`. The 290 companion requests a wake when an authorized capture finds the physical greeter blanked or powered off. It waits briefly for repaint before asking for a frame. The companion continues to use the existing GDM authentication screen.
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.

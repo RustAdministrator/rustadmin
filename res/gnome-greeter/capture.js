@@ -5,6 +5,8 @@ import Shell from 'gi://Shell';
 const LOGIN1 = 'org.freedesktop.login1';
 const SESSION = 'org.freedesktop.login1.Session';
 const DBUS_PROPERTIES = 'org.freedesktop.DBus.Properties';
+const DISPLAY_CONFIG = 'org.gnome.Mutter.DisplayConfig';
+const DISPLAY_CONFIG_PATH = '/org/gnome/Mutter/DisplayConfig';
 const MAX_PNG_BYTES = 32 * 1024 * 1024;
 
 Gio._promisify(Gio.DBusConnection.prototype, 'call');
@@ -34,7 +36,7 @@ async function physicalGreeterSession(uid) {
     return id;
 }
 
-export function start(layoutManager, sessionMode) {
+export function start(layoutManager, sessionMode, screenShield) {
     if (!sessionMode.isGreeter || global.backend.is_headless())
         return null;
 
@@ -44,12 +46,45 @@ export function start(layoutManager, sessionMode) {
         `rustadmin-greeter-video-${uid}`, Gio.UnixSocketAddressType.ABSTRACT);
     service.add_address(address, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT, null);
     let busy = false;
+    let powerSaveAvailable = true;
     const screenshot = new Shell.Screenshot();
+
+    async function wakeDisplay() {
+        // The greeter stays locked. This dismisses the idle lightbox before capture.
+        const wasBlanked = screenShield?.active && screenShield.locked;
+        if (wasBlanked)
+            screenShield._wakeUpScreen();
+
+        let powerWasOff = false;
+        if (powerSaveAvailable) {
+            try {
+                const state = await Gio.DBus.session.call(
+                    DISPLAY_CONFIG, DISPLAY_CONFIG_PATH, DBUS_PROPERTIES, 'Get',
+                    new GLib.Variant('(ss)', [DISPLAY_CONFIG, 'PowerSaveMode']),
+                    new GLib.VariantType('(v)'), Gio.DBusCallFlags.NO_AUTO_START, 1000, null);
+                if (state.get_child_value(0).get_variant().get_int32() > 0) {
+                    await Gio.DBus.session.call(
+                        DISPLAY_CONFIG, DISPLAY_CONFIG_PATH, DBUS_PROPERTIES, 'Set',
+                        new GLib.Variant('(ssv)', [DISPLAY_CONFIG, 'PowerSaveMode', new GLib.Variant('i', 0)]),
+                        null, Gio.DBusCallFlags.NO_AUTO_START, 1000, null);
+                    powerWasOff = true;
+                }
+            } catch (error) {
+                powerSaveAvailable = false;
+                logError(error, 'RustAdmin greeter display wake');
+            }
+        }
+        if (wasBlanked || powerWasOff)
+            await new Promise(resolve => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, 250, resolve));
+    }
 
     async function sendFrame(connection) {
         const session = await physicalGreeterSession(uid);
+        if (!session || !sessionMode.isGreeter)
+            return;
+        await wakeDisplay();
         const monitor = layoutManager.primaryMonitor;
-        if (!session || !sessionMode.isGreeter || !monitor)
+        if (!monitor)
             return;
         const png = Gio.MemoryOutputStream.new_resizable();
         await screenshot.screenshot_area(monitor.x, monitor.y, monitor.width, monitor.height, png);

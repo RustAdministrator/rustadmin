@@ -30,7 +30,7 @@ hook = """\
         if (sessionMode.isGreeter && !global.backend.is_headless()) {
             import('file:///usr/lib/rustadmin-greeter-video/capture.js')
                 .then(module => {
-                    rustadminGreeterVideo = module.start(layoutManager, sessionMode);
+                    rustadminGreeterVideo = module.start(layoutManager, sessionMode, screenShield);
                 })
                 .catch(error => logError(error, 'RustAdmin greeter startup'));
         }
