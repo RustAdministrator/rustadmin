@@ -37,6 +37,8 @@ RustAdmin 287 recognizes the Wayland greeter and returns the login-screen error 
 
 For native RustAdmin support, the missing interface is an administrator-authorized way to share the physical greeter with an authenticated viewer. The first acceptance test is a live frame from the monitor on `seat0` after logout, with no graphical user logged in. Subsequent tests must cover keyboard and pointer input handled by GDM, followed by transfer of the viewer connection to the new physical user session after successful login. These are proposed integration milestones.
 
+For development, a guest console can serve as the reference display while the AMD host keeps its normal desktop session. [Set up the GNOME login-screen test VM](WAYLAND_TEST_VM.md)
+
 ## Verification on a physical GNOME desktop
 
 | Scenario | What to check |
