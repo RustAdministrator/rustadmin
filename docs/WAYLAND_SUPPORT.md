@@ -47,6 +47,8 @@ After `sudo loginctl unlock-session 12`, the user confirmed RustAdmin access rec
 
 The installed host watches for the ScreenCast portal's `Closed` signal for the active session. A fresh connection while the physical Wayland session is locked gets an unlock message. An existing Flutter viewer on revision 288 covers its stale frame with a pause message. After unlock, the host tries once to recreate capture with the existing restore token. The viewer dismisses the message when it receives the first keyframe of the new stream. If sharing stops while the desktop is unlocked, the viewer asks for a new connection. [Portal session lifecycle](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html#closed)
 
+The lock and unlock test passed on the AMD host on 2026-12-02. The viewer showed the lock warning and resumed in the same connection after SSH unlock. The video service stopped at 18:49:38 JST, restarted at 18:49:49 and sent fresh frames. The host log shows no new connection authorization during that interval.
+
 On the AMD host, test revision 288 with one viewer and an SSH terminal open. Leave the desktop stationary first, then lock the physical session and check that the existing viewer shows the pause message. Use the current `seat0` session ID for `sudo loginctl unlock-session <id>`. Keep the same viewer open and check for live frames from `DP-1` after unlock. Run logout separately when testing the GDM greeter.
 
 ## Verification on a physical GNOME desktop
@@ -57,7 +59,7 @@ On the AMD host, test revision 288 with one viewer and an SSH terminal open. Lea
 | Saved selection | Disconnect RDP, reboot into the same GNOME account and connect directly from RustAdmin. Record whether another approval is required. This passed on the AMD host. |
 | Logout to the greeter | Confirmed on the AMD host with revision 287. Logging out disconnected the viewer. SSH showed an active Wayland `gdm-greeter` session on `seat0` and an active RustAdmin service. The viewer reported that the Wayland login screen is unsupported. |
 | Recover after logout | Confirmed on the same host with GDM automatic login enabled. Running `sudo systemctl restart gdm.service` from SSH started a new GNOME Wayland user session on the physical `seat0` in the same boot. RustAdmin access recovered. |
-| Lock an existing desktop | On revision 287, the viewer showed the last desktop frame and its monitor reported no incoming frames during the lock test. The user also reported that connecting while locked failed. SSH unlock restored access to the same physical session. Automatic video recovery in an existing viewer still needs a controlled test. |
+| Lock an existing desktop | Confirmed on the AMD host with revision 288. Lock showed a warning in the existing viewer. SSH unlock restored live video in that viewer without reconnecting. |
 | Cancellation and timeout | Cancel a picker, then repeat and let it expire. Check the viewer message, the host process and a subsequent successful attempt. Also test a D-Bus method timeout separately from an unanswered picker. |
 | Two monitors | Approve both, switch between them and check pointer alignment at different scales. Unplug one during capture and record whether reconnecting refreshes the layout. |
 | Service-less installation | Test fresh approval and reconnection separately. Record the RemoteDesktop portal version and whether the desktop asks again. |
