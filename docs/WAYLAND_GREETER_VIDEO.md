@@ -32,7 +32,9 @@ The expected result is `Class=greeter`, `Type=wayland`, `Seat=seat0` and `Remote
 
 The first test with revision 289 reached the physical Wayland greeter, and the host captured and sent 1920×1080 frames using hardware AV1. The viewer reported that video was unavailable. Revision 290 limits the greeter connection to software VP9 for the next test. The installed 289 companion is compatible with revision 290.
 
-During the VP9 test the viewer showed black and the kernel reported `DP-1` connected with `dpms Off`. The 290 companion requests a wake when an authorized capture finds the physical greeter blanked or powered off. It waits briefly for repaint before asking for a frame. The companion continues to use the existing GDM authentication screen.
+During the VP9 test the viewer showed black and the kernel reported `DP-1` connected with `dpms Off`. Setting Mutter's `PowerSaveMode` to `0` enabled the output, but the viewer stayed black. The user rebooted and GDM automatic login restored the physical Wayland desktop. A raw frame from the greeter is still needed to locate the black image in the capture pipeline.
+
+The staged 290 companion also dismisses GNOME Shell's idle lightbox when an authorized capture finds the greeter blanked. It wakes a powered-off output and waits briefly for repaint before capturing. Install it before the next logout to test both parts of wake-up together. The existing GDM authentication screen remains in use.
 
 ## Return to the signed-in desktop
 
