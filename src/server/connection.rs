@@ -2626,6 +2626,19 @@ impl Connection {
                             conn.on_close("connection manager", true).await;
                             break;
                         }
+                        #[cfg(target_os = "linux")]
+                        ipc::Data::CmWindowClosed => {
+                            conn.chat_unanswered = false;
+                            conn.file_transferred = false;
+                            conn.revoke_session_connection_grant_on_local_close();
+                            if conn.authorized && conn.is_remote() && crate::platform::current_is_wayland() {
+                                conn.close_for_wayland_transition("Wayland session is closing", true).await;
+                            } else {
+                                conn.send_close_reason("").await;
+                                conn.on_close("connection manager window closed", true).await;
+                            }
+                            break;
+                        }
                         ipc::Data::CmErr(e) => {
                             if e != "expected" {
                                 // cm closed before connection. The viewer used to get no reason
@@ -3077,12 +3090,7 @@ impl Connection {
                         #[cfg(target_os = "linux")]
                         AuthedConnectionCommand::GreeterHandover(complete) => {
                             if conn.greeter_view {
-                                conn.send_close_reason(GREETER_HANDOVER_REASON).await;
-                                // Leave the transport up briefly for the viewer to consume the notice.
-                                let _ = time::timeout(Duration::from_millis(200), async {
-                                    while let Some(Ok(_)) = conn.stream.next().await {}
-                                }).await;
-                                conn.on_close(GREETER_HANDOVER_REASON, false).await;
+                                conn.close_for_wayland_transition(GREETER_HANDOVER_REASON, false).await;
                                 let _ = complete.send(());
                                 break;
                             }
@@ -3538,6 +3546,10 @@ impl Connection {
                         match data {
                             ipc::Data::Close => {
                                 bail!("Close requested from connection manager");
+                            }
+                            #[cfg(target_os = "linux")]
+                            ipc::Data::CmWindowClosed => {
+                                bail!("Connection manager window closed");
                             }
                             ipc::Data::CmErr(e) => {
                                 log::error!("Connection manager error: {e}");
@@ -4846,16 +4858,33 @@ impl Connection {
                 super::display_service::publish_displays(std::slice::from_ref(&display));
                 Ok((vec![display], 0))
             } else {
-                if let Some(msg_out) = super::display_service::is_inited_msg() {
-                    self.send(msg_out).await;
-                }
+                let screen_prompt = super::display_service::is_inited_msg();
                 #[cfg(windows)]
                 {
                     crate::platform::windows::log_lock_screen_state("connection-login");
                     super::display_service::log_windows_displays("connection-login");
                 }
                 try_activate_screen();
-                super::display_service::update_get_sync_displays_on_login().await
+                let displays = super::display_service::update_get_sync_displays_on_login();
+                match screen_prompt {
+                    #[cfg(target_os = "linux")]
+                    Some(message) if scrap::wayland::pipewire::has_restore_token() => {
+                        // A valid restore token usually opens capture before a picker is needed.
+                        tokio::pin!(displays);
+                        match time::timeout(Duration::from_secs(3), &mut displays).await {
+                            Ok(result) => result,
+                            Err(_) => {
+                                self.send(message).await;
+                                displays.await
+                            }
+                        }
+                    }
+                    Some(message) => {
+                        self.send(message).await;
+                        displays.await
+                    }
+                    None => displays.await,
+                }
             };
             match display_result {
                 Err(err) => {
@@ -9046,6 +9075,17 @@ impl Connection {
         self.port_forward_socket.take();
     }
 
+    #[cfg(target_os = "linux")]
+    async fn close_for_wayland_transition(&mut self, reason: &str, lock: bool) {
+        self.send_close_reason(reason).await;
+        // Leave the transport up briefly for the viewer to consume the notice.
+        let _ = time::timeout(Duration::from_millis(200), async {
+            while let Some(Ok(_)) = self.stream.next().await {}
+        })
+        .await;
+        self.on_close(reason, lock).await;
+    }
+
     // The `reason` should be consistent with `check_if_retry` if not empty
     async fn send_close_reason(&mut self, reason: &str) {
         let mut misc = Misc::new();
@@ -10876,7 +10916,7 @@ mod raii {
                 #[cfg(windows)]
                 let _ = virtual_display_manager::reset_all();
                 #[cfg(target_os = "linux")]
-                scrap::wayland::pipewire::try_close_session();
+                super::super::wayland::try_close_portal_session();
             }
             Self::check_wake_lock();
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

@@ -1557,6 +1557,10 @@ class RustadminImpl {
     throw UnimplementedError("cmCloseConnection");
   }
 
+  Future<void> cmCloseConnectionWindow({required int connId, dynamic hint}) {
+    throw UnimplementedError("cmCloseConnectionWindow");
+  }
+
   Future<void> cmRemoveDisconnectedConnection(
       {required int connId, dynamic hint}) {
     throw UnimplementedError("cmRemoveDisconnectedConnection");

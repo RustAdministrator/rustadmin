@@ -24,6 +24,8 @@ GNOME Remote Login on port 3389 created a separate session with a virtual displa
 - Shared library revision 073 recognizes Ubuntu's `gdm-greeter` account. This lets the existing session-selection and login-screen checks identify that Wayland greeter.
 - The desktop UI change (`f3d92aa81`) explains first approval and remembered screen selection in both desktop interfaces. While the portal starts, the viewer asks for action only if the desktop displays a picker.
 - Capture error handling (`da51cd418`) reports cancellation, an unanswered permission request and a D-Bus reply timeout separately. A reply timeout returns to the connection handler, and a failed recorder leaves the capturer cache available for retry. Portal reply logs omit the payload containing the restore token.
+- Revision 294 runs portal initialization and cleanup on blocking threads. If a saved restore token opens capture within three seconds, the viewer skips the screen-selection hint. Without a saved token the hint appears immediately. [RustDesk #16542](https://github.com/rustdesk/rustdesk/pull/16542) · [RustDesk #17319](https://github.com/rustdesk/rustdesk/pull/17319)
+- Revision 294 keeps a portal stream whose origin falls outside the monitor list, such as a full-workspace stream, and reaps XRandR processes after resolution changes. [RustDesk #17073](https://github.com/rustdesk/rustdesk/pull/17073) · [RustDesk #17213](https://github.com/rustdesk/rustdesk/pull/17213)
 
 Client revision 287 includes both Wayland changes and the Android reconnect changes from GitHub revision 285.
 

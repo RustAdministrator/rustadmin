@@ -496,6 +496,8 @@ pub enum Data {
     WaylandScreencastRestoreToken((String, String)),
     #[cfg(target_os = "linux")]
     GreeterHandover,
+    #[cfg(target_os = "linux")]
+    CmWindowClosed,
     HwCodecConfig(Option<String>),
     RemoveTrustedDevices(Vec<Bytes>),
     ClearTrustedDevices,

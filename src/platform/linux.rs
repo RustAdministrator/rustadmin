@@ -2069,7 +2069,7 @@ pub fn current_resolution(name: &str) -> ResultType<Resolution> {
 }
 
 pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> ResultType<()> {
-    Command::new("xrandr")
+    let child = Command::new("xrandr")
         .args(vec![
             "--output",
             name,
@@ -2077,6 +2077,7 @@ pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> Re
             &format!("{}x{}", width, height),
         ])
         .spawn()?;
+    crate::server::CHILD_PROCESS.lock().unwrap().push(child);
     Ok(())
 }
 

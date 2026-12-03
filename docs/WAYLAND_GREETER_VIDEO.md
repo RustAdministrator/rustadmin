@@ -65,6 +65,8 @@ On the AMD host, the revision 292 viewer controlled the greeter and signed in to
 
 Revision 293 sends a retryable close notice to authenticated greeter viewers before switching to the signed-in Wayland desktop. The viewer uses its existing reconnect flow and authenticates to the desktop server. Install the 293 host package alongside the existing 292 companion and restart `rustadmin.service`. Log out once, connect to GDM, then sign in and measure how long the same viewer takes to show the desktop.
 
+Revision 294 also sends a retryable notice when the window manager closes the connected desktop's connection manager during logout. The connection manager's own close and Disconnect controls still end the session without automatic retry. On AMD, check both directions with the same viewer window by logging out from the physical desktop and then signing back in at GDM. [RustDesk #15905](https://github.com/rustdesk/rustdesk/pull/15905)
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.
@@ -81,4 +83,4 @@ sudo apt install --allow-downgrades ./dist/linux/rustadmin_2.0.5.288_amd64.deb
 sudo systemctl restart gdm.service
 ```
 
-The measured reconnect time after the revision 293 change still needs a live viewer test on the AMD host.
+Live reconnect timing in both directions on the AMD host still needs verification with revision 294.

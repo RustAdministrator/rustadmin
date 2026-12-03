@@ -23,6 +23,9 @@ import '../../models/file_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/server_model.dart';
 
+// Session logout can close this window without using its own close button.
+bool _closedByOperator = false;
+
 class DesktopServerPage extends StatefulWidget {
   const DesktopServerPage({Key? key}) : super(key: key);
 
@@ -56,7 +59,11 @@ class _DesktopServerPageState extends State<DesktopServerPage>
 
   @override
   void onWindowClose() {
-    Future.wait([gFFI.serverModel.closeAll(), gFFI.close()]).then((_) {
+    final byOperator = _closedByOperator || !isLinux;
+    Future.wait([
+      gFFI.serverModel.closeAll(byOperator: byOperator),
+      gFFI.close(),
+    ]).then((_) {
       if (isMacOS) {
         RdPlatformChannel.instance.terminate();
       } else {
@@ -397,6 +404,7 @@ class ConnectionManagerState extends State<ConnectionManager>
     var tabController = gFFI.serverModel.tabController;
     final connLength = tabController.length;
     if (connLength <= 1) {
+      _closedByOperator = true;
       windowManager.close();
       return true;
     } else {
@@ -408,6 +416,7 @@ class ConnectionManagerState extends State<ConnectionManager>
         res = await closeConfirmDialog();
       }
       if (res) {
+        _closedByOperator = true;
         windowManager.close();
       }
       return res;

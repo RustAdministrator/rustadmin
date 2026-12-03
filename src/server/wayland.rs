@@ -146,73 +146,81 @@ pub(super) fn is_inited() -> Option<Message> {
 
 pub(super) fn capture_ready() -> bool {
     CAP_DISPLAY_INFO
-        .read()
-        .unwrap()
-        .as_ref()
-        .is_some_and(CapDisplayInfo::is_open)
+        .try_read()
+        .is_ok_and(|info| info.as_ref().is_some_and(CapDisplayInfo::is_open))
 }
 
 pub(super) async fn check_init() -> ResultType<()> {
-    if !is_x11() {
-        if !capture_ready() {
-            if physical_session_locked() {
-                bail!(crate::client::WAYLAND_DESKTOP_LOCKED);
-            }
-            if crate::input_service::wayland_use_uinput() {
-                if let Some((minx, maxx, miny, maxy)) =
-                    scrap::wayland::display::get_desktop_rect_for_uinput()
-                {
-                    log::info!(
-                        "update mouse resolution: ({}, {}), ({}, {})",
-                        minx,
-                        maxx,
-                        miny,
-                        maxy
-                    );
-                    allow_err!(
-                        input_service::update_mouse_resolution(minx, maxx, miny, maxy).await
-                    );
-                } else {
-                    log::warn!("Failed to get desktop rect for uinput");
-                }
-            }
-
-            let mut lock = CAP_DISPLAY_INFO.write().unwrap();
-            if !lock.as_ref().is_some_and(CapDisplayInfo::is_open) {
-                *lock = None;
-                let mut all = Display::all()?;
-                log::debug!("Initializing displays with fill_displays()");
-                {
-                    let temp_mouse_move_handle = input_service::TemporaryMouseMoveHandle::new();
-                    let move_mouse_to = |x, y| temp_mouse_move_handle.move_mouse_to(x, y);
-                    fill_displays(move_mouse_to, crate::get_cursor_pos, &mut all)?;
-                }
-                log::debug!("Attempting to fix logical size with try_fix_logical_size()");
-                try_fix_logical_size(&mut all);
-                let primary = super::display_service::get_primary_2(&all);
-                let mut displays = super::display_service::describe_displays(&all);
-                let mut sources = Vec::with_capacity(all.len());
-                for display in all {
-                    let Display::WAYLAND(display) = display else {
-                        bail!("Expected a Wayland display");
-                    };
-                    sources.push(display);
-                }
-                if sources.is_empty() {
-                    bail!("No Wayland displays are available");
-                }
-                for display in &mut displays {
-                    display.cursor_embedded = is_cursor_embedded();
-                }
-                super::display_service::publish_displays(&displays);
-                *lock = Some(CapDisplayInfo {
-                    sources,
-                    displays,
-                    primary,
-                });
-            }
+    if is_x11() {
+        return Ok(());
+    }
+    let ready = CAP_DISPLAY_INFO
+        .try_read()
+        .ok()
+        .map(|info| info.as_ref().is_some_and(CapDisplayInfo::is_open));
+    let ready = match ready {
+        Some(ready) => ready,
+        None => tokio::task::spawn_blocking(|| {
+            CAP_DISPLAY_INFO.read().unwrap().as_ref().is_some_and(CapDisplayInfo::is_open)
+        })
+        .await?,
+    };
+    if ready {
+        return Ok(());
+    }
+    if physical_session_locked() {
+        bail!(crate::client::WAYLAND_DESKTOP_LOCKED);
+    }
+    if crate::input_service::wayland_use_uinput() {
+        if let Some((minx, maxx, miny, maxy)) =
+            scrap::wayland::display::get_desktop_rect_for_uinput()
+        {
+            log::info!("update mouse resolution: ({}, {}), ({}, {})", minx, maxx, miny, maxy);
+            allow_err!(input_service::update_mouse_resolution(minx, maxx, miny, maxy).await);
+        } else {
+            log::warn!("Failed to get desktop rect for uinput");
         }
     }
+    tokio::task::spawn_blocking(init_displays).await?
+}
+
+// The portal can wait for the picker while holding the cache's write lock.
+fn init_displays() -> ResultType<()> {
+    let mut lock = CAP_DISPLAY_INFO.write().unwrap();
+    if lock.as_ref().is_some_and(CapDisplayInfo::is_open) {
+        return Ok(());
+    }
+    *lock = None;
+    let mut all = Display::all()?;
+    log::debug!("Initializing displays with fill_displays()");
+    {
+        let temp_mouse_move_handle = input_service::TemporaryMouseMoveHandle::new();
+        let move_mouse_to = |x, y| temp_mouse_move_handle.move_mouse_to(x, y);
+        fill_displays(move_mouse_to, crate::get_cursor_pos, &mut all)?;
+    }
+    log::debug!("Attempting to fix logical size with try_fix_logical_size()");
+    try_fix_logical_size(&mut all);
+    let primary = super::display_service::get_primary_2(&all);
+    let mut displays = super::display_service::describe_displays(&all);
+    let mut sources = Vec::with_capacity(all.len());
+    for display in all {
+        let Display::WAYLAND(display) = display else {
+            bail!("Expected a Wayland display");
+        };
+        sources.push(display);
+    }
+    if sources.is_empty() {
+        bail!("No Wayland displays are available");
+    }
+    for display in &mut displays {
+        display.cursor_embedded = is_cursor_embedded();
+    }
+    super::display_service::publish_displays(&displays);
+    *lock = Some(CapDisplayInfo {
+        sources,
+        displays,
+        primary,
+    });
     Ok(())
 }
 
@@ -221,14 +229,16 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
         bail!(crate::client::WAYLAND_DESKTOP_LOCKED);
     }
     check_init().await?;
-    // Keep one cache read guard so display hot-plug cannot split the list and
-    // primary index across different snapshots.
-    let cap_map = CAP_DISPLAY_INFO.read().unwrap();
-    if let Some(info) = cap_map.as_ref() {
-        Ok((info.displays.clone(), info.primary))
-    } else {
-        bail!("Failed to get capturer display info");
-    }
+    tokio::task::spawn_blocking(|| {
+        // Keep the display list and primary index in the same snapshot.
+        let cap_map = CAP_DISPLAY_INFO.read().unwrap();
+        if let Some(info) = cap_map.as_ref() {
+            Ok((info.displays.clone(), info.primary))
+        } else {
+            bail!("Failed to get capturer display info");
+        }
+    })
+    .await?
 }
 
 pub fn clear() {
@@ -236,6 +246,33 @@ pub fn clear() {
         return;
     }
     *CAP_DISPLAY_INFO.write().unwrap() = None;
+}
+
+pub(super) fn try_close_portal_session() {
+    use scrap::wayland::pipewire::{try_close_session_if_idle, RDP_SESSION_INFO};
+    static CLOSER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
+    if RDP_SESSION_INFO.try_lock().is_ok_and(|info| info.is_none()) {
+        return;
+    }
+    let mut closer = CLOSER.lock().unwrap();
+    if closer.as_ref().is_some_and(|thread| !thread.is_finished()) {
+        return;
+    }
+    match std::thread::Builder::new()
+        .name("portal-session-close".to_owned())
+        .spawn(|| {
+            try_close_session_if_idle(|| {
+                !AUTHED_CONNS
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|conn| conn.conn_type == AuthConnType::Remote)
+            });
+        }) {
+        Ok(thread) => *closer = Some(thread),
+        Err(error) => log::warn!("Failed to start Wayland portal cleanup: {error}"),
+    }
 }
 
 pub(super) fn get_capturer_for_display(

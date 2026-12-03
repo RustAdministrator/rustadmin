@@ -80,7 +80,7 @@ pub fn is_rdp_session_hold() -> bool {
     RDP_SESSION_INFO.lock().unwrap().is_some()
 }
 
-pub fn try_close_session() {
+pub fn try_close_session_if_idle(is_idle: impl FnOnce() -> bool) {
     let mut rdp_info = RDP_SESSION_INFO.lock().unwrap();
     let mut close = false;
     if let Some(rdp_info) = &*rdp_info {
@@ -89,7 +89,7 @@ pub fn try_close_session() {
             close = true;
         }
     }
-    if close {
+    if close && is_idle() {
         *rdp_info = None;
         clear_wayland_displays_cache();
         HAS_POSITION_ATTR.store(false, Ordering::SeqCst);
@@ -752,6 +752,10 @@ static mut INIT: bool = false;
 const RESTORE_TOKEN: &str = "restore_token";
 const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
+
+pub fn has_restore_token() -> bool {
+    is_server_running() && !config::LocalConfig::get_option(RESTORE_TOKEN_CONF_KEY).is_empty()
+}
 
 pub fn can_restore_screencast() -> bool {
     is_server_running() && !config::LocalConfig::get_option(RESTORE_TOKEN_CONF_KEY).is_empty()
@@ -1709,6 +1713,14 @@ fn sort_streams(
                 }
                 break;
             }
+        }
+    }
+    // A full-workspace stream can have an origin that matches no monitor.
+    // Keep these streams paired with their capture sources.
+    for (stream, source) in streams.drain(..).zip(shared_displays.drain(..)) {
+        if !displays.displays.iter().any(|d| (d.x, d.y) == stream.position) {
+            sorted_streams.push(stream);
+            sorted_shared_displays.push(source);
         }
     }
     *streams = sorted_streams;
