@@ -92,6 +92,8 @@ const SERVER_VIDEO_LATEST_KEY_FALLBACK: u64 = 1 << 63;
 #[cfg(feature = "quic-transport")]
 const QUIC_COVERING_KEYFRAME_MAX_AGE_US: u64 = 250_000;
 const SERVER_CLOSE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
+#[cfg(target_os = "linux")]
+const GREETER_HANDOVER_REASON: &str = "Switching to the signed-in desktop";
 const SHARED_VIEWER_CLOSE_REASON: &str = "Closed manually by another viewer";
 const MOVIE_MODE_HOST_CAPABLE: bool = true;
 const TEXT_MODE_HOST_CAPABLE: bool = true;
@@ -2090,7 +2092,7 @@ pub struct Connection {
     follow_remote_cursor: bool,
     follow_remote_window: bool,
     multi_ui_session: bool,
-    tx_from_authed: mpsc::UnboundedSender<ipc::Data>,
+    tx_from_authed: mpsc::UnboundedSender<AuthedConnectionCommand>,
     printer_data: Vec<(Instant, String, Vec<u8>)>,
     // For post requests that need to be sent sequentially.
     // eg. post_conn_audit
@@ -2337,7 +2339,7 @@ impl Connection {
         let (tx, mut rx) = mpsc::unbounded_channel::<(Instant, Arc<Message>)>();
         let (tx_video, mut rx_video) = video_queue();
         let (tx_input, _rx_input) = std_mpsc::channel();
-        let (tx_from_authed, mut rx_from_authed) = mpsc::unbounded_channel::<ipc::Data>();
+        let (tx_from_authed, mut rx_from_authed) = mpsc::unbounded_channel();
         let mut hbbs_rx = crate::hbbs_http::sync::signal_receiver();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let (tx_cm_stream_ready, _rx_cm_stream_ready) = mpsc::channel(1);
@@ -2620,7 +2622,7 @@ impl Connection {
                             conn.chat_unanswered = false; // seen
                             conn.file_transferred = false; //seen
                             conn.revoke_session_connection_grant_on_local_close();
-                            conn.send_close_reason_no_retry("").await;
+                            conn.send_close_reason("").await;
                             conn.on_close("connection manager", true).await;
                             break;
                         }
@@ -2629,7 +2631,7 @@ impl Connection {
                                 // cm closed before connection. The viewer used to get no reason
                                 // and reconnected every few seconds, each time logged in again
                                 // and closed again (27 times in a user's log, 2026-11-27).
-                                conn.send_close_reason_no_retry(CM_START_FAILED_REASON).await;
+                                conn.send_close_reason(CM_START_FAILED_REASON).await;
                                 conn.on_close(&format!("connection manager error: {}", e), false).await;
                                 break;
                             }
@@ -2885,7 +2887,7 @@ impl Connection {
                 }
                 Ok(conns) = hbbs_rx.recv() => {
                     if conns.contains(&id) {
-                        conn.send_close_reason_no_retry("Closed manually by web console").await;
+                        conn.send_close_reason("Closed manually by web console").await;
                         conn.on_close("web console", true).await;
                         break;
                     }
@@ -3001,7 +3003,7 @@ impl Connection {
                         Some(message::Union::Misc(m)) => {
                             match &m.union {
                                 Some(misc::Union::StopService(_)) => {
-                                    conn.send_close_reason_no_retry("").await;
+                                    conn.send_close_reason("").await;
                                     conn.on_close("stop service", false).await;
                                     break;
                                 }
@@ -3062,8 +3064,8 @@ impl Connection {
                 },
                 Some(data) = rx_from_authed.recv() => {
                     match data {
-                        ipc::Data::Close => {
-                            conn.send_close_reason_no_retry(SHARED_VIEWER_CLOSE_REASON)
+                        AuthedConnectionCommand::Close => {
+                            conn.send_close_reason(SHARED_VIEWER_CLOSE_REASON)
                                 .await;
                             conn.on_close(
                                 "Disconnected manually by another viewer",
@@ -3072,15 +3074,27 @@ impl Connection {
                             .await;
                             break;
                         }
+                        #[cfg(target_os = "linux")]
+                        AuthedConnectionCommand::GreeterHandover(complete) => {
+                            if conn.greeter_view {
+                                conn.send_close_reason(GREETER_HANDOVER_REASON).await;
+                                // Leave the transport up briefly for the viewer to consume the notice.
+                                let _ = time::timeout(Duration::from_millis(200), async {
+                                    while let Some(Ok(_)) = conn.stream.next().await {}
+                                }).await;
+                                conn.on_close(GREETER_HANDOVER_REASON, false).await;
+                                let _ = complete.send(());
+                                break;
+                            }
+                        }
                         #[cfg(all(target_os = "windows", feature = "flutter"))]
-                        ipc::Data::PrinterData(data) => {
+                        AuthedConnectionCommand::PrinterData(data) => {
                             if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
                                 conn.send_printer_request(data).await;
                             } else {
                                 conn.send_remote_printing_disallowed().await;
                             }
                         }
-                        _ => {}
                     }
                 }
                 _ = video_delivery_timer.tick() => {
@@ -3160,13 +3174,13 @@ impl Connection {
                             "#{} session was not authorized within the pre-login timeout",
                             conn.inner.id()
                         );
-                        conn.send_close_reason_no_retry("Login timed out").await;
+                        conn.send_close_reason("Login timed out").await;
                         conn.on_close("Pre-login timeout", true).await;
                         break;
                     }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
                         if instant.elapsed().as_secs() > minute * 60 {
-                            conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
+                            conn.send_close_reason("Connection failed due to inactivity").await;
                             conn.on_close("auto disconnect", true).await;
                             break;
                         }
@@ -4591,6 +4605,8 @@ impl Connection {
             self.session_key(),
             self.session_auth_kind,
             self.tx_from_authed.clone(),
+            #[cfg(target_os = "linux")]
+            self.greeter_view,
             self.inner.tx.clone(),
             self.lr.clone(),
         ));
@@ -9031,7 +9047,7 @@ impl Connection {
     }
 
     // The `reason` should be consistent with `check_if_retry` if not empty
-    async fn send_close_reason_no_retry(&mut self, reason: &str) {
+    async fn send_close_reason(&mut self, reason: &str) {
         let mut misc = Misc::new();
         if reason.is_empty() {
             misc.set_close_reason("Closed manually by the peer".to_string());
@@ -10273,7 +10289,7 @@ pub fn on_printer_data(data: Vec<u8>) {
         .filter(|c| c.printer)
         .next()
         .map(|c| {
-            c.sender.send(Data::PrinterData(data)).ok();
+            c.sender.send(AuthedConnectionCommand::PrinterData(data)).ok();
         });
 }
 
@@ -10472,6 +10488,14 @@ pub fn get_control_permission_state(
     }
 }
 
+enum AuthedConnectionCommand {
+    Close,
+    #[cfg(target_os = "linux")]
+    GreeterHandover(tokio::sync::oneshot::Sender<()>),
+    #[cfg(all(target_os = "windows", feature = "flutter"))]
+    PrinterData(Vec<u8>),
+}
+
 pub struct AuthedConn {
     pub conn_id: i32,
     pub conn_type: AuthConnType,
@@ -10479,13 +10503,36 @@ pub struct AuthedConn {
     pub auth_kind: SessionAuthKind,
     /// The per-connection input queue paired with `rx_from_authed` in the
     /// target server loop. This is not the connection-manager/UI queue.
-    pub sender: mpsc::UnboundedSender<Data>,
+    sender: mpsc::UnboundedSender<AuthedConnectionCommand>,
+    #[cfg(target_os = "linux")]
+    greeter_view: bool,
     /// A bounded, control-free label captured at authorization time. This is
     /// the device name for new clients and the legacy account name otherwise.
     pub viewer_name: String,
     /// The stream output queue used for roster updates.
     pub wire_sender: Option<Sender>,
     pub printer: bool,
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) async fn notify_greeter_viewers() {
+    let pending: Vec<_> = AUTHED_CONNS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|connection| connection.greeter_view)
+        .filter_map(|connection| {
+            let (complete, completed) = tokio::sync::oneshot::channel();
+            connection
+                .sender
+                .send(AuthedConnectionCommand::GreeterHandover(complete))
+                .ok()?;
+            Some(completed)
+        })
+        .collect();
+    for completed in pending {
+        let _ = completed.await;
+    }
 }
 
 fn should_block_rustadmin_gui_for_remote_auth_kinds(
@@ -10611,7 +10658,7 @@ fn queue_shared_viewer_disconnects(
             connection.conn_id != requester_id && connection.conn_type == AuthConnType::Remote
         })
         .filter(|connection| target_id.map_or(true, |target| connection.conn_id == target))
-        .filter(|connection| connection.sender.send(ipc::Data::Close).is_ok())
+        .filter(|connection| connection.sender.send(AuthedConnectionCommand::Close).is_ok())
         .count()
 }
 
@@ -10640,12 +10687,14 @@ mod raii {
     pub struct AuthedConnID(i32, AuthConnType);
 
     impl AuthedConnID {
-        pub fn new(
+        pub(super) fn new(
             conn_id: i32,
             conn_type: AuthConnType,
             session_key: SessionKey,
             auth_kind: SessionAuthKind,
-            sender: mpsc::UnboundedSender<Data>,
+            sender: mpsc::UnboundedSender<AuthedConnectionCommand>,
+            #[cfg(target_os = "linux")]
+            greeter_view: bool,
             wire_sender: Option<Sender>,
             lr: LoginRequest,
         ) -> Self {
@@ -10659,6 +10708,8 @@ mod raii {
                 session_key,
                 auth_kind,
                 sender,
+                #[cfg(target_os = "linux")]
+                greeter_view,
                 viewer_name,
                 wire_sender,
                 printer,
@@ -13502,7 +13553,7 @@ mod test {
         device_name: &str,
     ) -> (
         AuthedConn,
-        mpsc::UnboundedReceiver<Data>,
+        mpsc::UnboundedReceiver<AuthedConnectionCommand>,
         mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
     ) {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -13518,6 +13569,8 @@ mod test {
                 },
                 auth_kind,
                 sender,
+                #[cfg(target_os = "linux")]
+                greeter_view: false,
                 viewer_name: shared_viewer_label(device_name, session_name, conn_id),
                 wire_sender: Some(wire_sender),
                 printer: false,
@@ -13534,7 +13587,7 @@ mod test {
         peer_id: &str,
         session_name: &str,
         device_name: &str,
-    ) -> (AuthedConn, mpsc::UnboundedReceiver<Data>) {
+    ) -> (AuthedConn, mpsc::UnboundedReceiver<AuthedConnectionCommand>) {
         let (connection, receiver, _wire_receiver) = test_authed_conn_with_wire(
             conn_id,
             conn_type,
@@ -13552,7 +13605,7 @@ mod test {
         auth_kind: SessionAuthKind,
         peer_id: &str,
         name: &str,
-    ) -> (AuthedConn, mpsc::UnboundedReceiver<Data>) {
+    ) -> (AuthedConn, mpsc::UnboundedReceiver<AuthedConnectionCommand>) {
         test_authed_conn_with_device_name(conn_id, conn_type, auth_kind, peer_id, name, name)
     }
 
@@ -13723,7 +13776,7 @@ mod test {
             1,
             "unattended remote requester may close another remote viewer"
         );
-        assert!(matches!(click_rx.try_recv(), Ok(ipc::Data::Close)));
+        assert!(matches!(click_rx.try_recv(), Ok(AuthedConnectionCommand::Close)));
 
         assert_eq!(queue_shared_viewer_disconnects(&connections, 20, Some(10)), 0);
         assert_eq!(queue_shared_viewer_disconnects(&connections, 30, Some(10)), 0);
@@ -13764,8 +13817,8 @@ mod test {
         );
         let connections = vec![admin, first, second, camera];
         assert_eq!(queue_shared_viewer_disconnects(&connections, 10, None), 2);
-        assert!(matches!(first_rx.try_recv(), Ok(ipc::Data::Close)));
-        assert!(matches!(second_rx.try_recv(), Ok(ipc::Data::Close)));
+        assert!(matches!(first_rx.try_recv(), Ok(AuthedConnectionCommand::Close)));
+        assert!(matches!(second_rx.try_recv(), Ok(AuthedConnectionCommand::Close)));
         assert!(admin_rx.try_recv().is_err());
         assert!(camera_rx.try_recv().is_err());
 
@@ -13802,7 +13855,7 @@ mod test {
         );
         let connections = vec![admin, stale, live];
         assert_eq!(queue_shared_viewer_disconnects(&connections, 10, None), 1);
-        assert!(matches!(live_rx.try_recv(), Ok(ipc::Data::Close)));
+        assert!(matches!(live_rx.try_recv(), Ok(AuthedConnectionCommand::Close)));
     }
 
     #[test]
@@ -13811,6 +13864,17 @@ mod test {
             "error",
             "Connection Error",
             SHARED_VIEWER_CLOSE_REASON,
+            false,
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn greeter_handover_close_reason_retries_in_the_same_viewer() {
+        assert!(crate::client::check_if_retry(
+            "error",
+            "Connection Error",
+            GREETER_HANDOVER_REASON,
             false,
         ));
     }

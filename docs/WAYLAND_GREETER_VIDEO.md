@@ -63,6 +63,8 @@ Connect to the greeter, click the account and type the GNOME password in the vie
 
 On the AMD host, the revision 292 viewer controlled the greeter and signed in to GNOME. The desktop server opened its direct listener at 14:11:57 JST, about one second after GDM opened the user session. The viewer established its new QUIC connection at 14:12:13. The desktop capture and encoder were ready within one second of that connection. The old greeter server is terminated during the switch, leaving the viewer to discover the lost QUIC connection. The observed gap is consistent with the transport's 15-second idle timeout.
 
+Revision 293 sends a retryable close notice to authenticated greeter viewers before switching to the signed-in Wayland desktop. The viewer uses its existing reconnect flow and authenticates to the desktop server. Install the 293 host package alongside the existing 292 companion and restart `rustadmin.service`. Log out once, connect to GDM, then sign in and measure how long the same viewer takes to show the desktop.
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.
@@ -79,4 +81,4 @@ sudo apt install --allow-downgrades ./dist/linux/rustadmin_2.0.5.288_amd64.deb
 sudo systemctl restart gdm.service
 ```
 
-The remaining step after the greeter input test is to resume the physical desktop in the same viewer window after successful GDM login.
+The measured reconnect time after the revision 293 change still needs a live viewer test on the AMD host.

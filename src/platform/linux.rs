@@ -785,6 +785,7 @@ pub fn start_os_service() {
     let mut cm0 = false;
     let mut last_restart = Instant::now();
     while running.load(Ordering::SeqCst) {
+        let was_wayland_greeter = desktop.is_login_wayland();
         desktop.refresh();
 
         // Duplicate logic here with should_start_server
@@ -808,7 +809,11 @@ pub fn start_os_service() {
                 start_server(None, &mut server);
             }
         } else if desktop.username != "" {
-            // try kill subprocess "--server"
+            if was_wayland_greeter && desktop.is_wayland() && server.is_some() {
+                if let Err(error) = crate::ipc::request_greeter_handover() {
+                    log::debug!("Could not notify greeter viewers before switching servers: {error}");
+                }
+            }
             stop_server(&mut server);
 
             let is_display_changed = desktop.display != display || desktop.xauth != xauth;

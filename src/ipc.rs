@@ -494,6 +494,8 @@ pub enum Data {
     VideoConnCount(Option<usize>),
     // Although the key is not necessary, it is used to avoid hardcoding the key.
     WaylandScreencastRestoreToken((String, String)),
+    #[cfg(target_os = "linux")]
+    GreeterHandover,
     HwCodecConfig(Option<String>),
     RemoveTrustedDevices(Vec<Bytes>),
     ClearTrustedDevices,
@@ -807,6 +809,13 @@ impl Drop for CheckIfRestart {
 
 async fn handle(data: Data, stream: &mut Connection) {
     match data {
+        #[cfg(target_os = "linux")]
+        Data::GreeterHandover => {
+            if crate::is_server() && stream.peer_uid() == Some(0) {
+                crate::server::notify_greeter_viewers().await;
+                allow_err!(stream.send(&Data::GreeterHandover).await);
+            }
+        }
         Data::SystemInfo(_) => {
             let info = format!(
                 "log_path: {}, config: {}, username: {}",
@@ -1310,6 +1319,23 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
     }
     let path = Config::ipc_path(postfix);
     connect_with_path(ms_timeout, &path).await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn request_greeter_handover() -> ResultType<()> {
+    const DEADLINE_MS: u64 = 1500;
+    timeout(DEADLINE_MS, async {
+        let path = Config::ipc_path_for_uid(0, "");
+        let mut connection =
+            connect_with_path_checked(DEADLINE_MS, &path, &[0], IpcOwnerMode::Enforce).await?;
+        connection.send(&Data::GreeterHandover).await?;
+        if !matches!(connection.next().await?, Some(Data::GreeterHandover)) {
+            bail!("Unexpected greeter handover IPC response");
+        }
+        Ok(())
+    })
+    .await?
 }
 
 /// How strictly the owner of a service-scoped listener is checked by clients.
