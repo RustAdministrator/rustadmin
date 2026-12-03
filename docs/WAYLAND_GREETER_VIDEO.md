@@ -38,6 +38,15 @@ The staged 290 companion also dismisses GNOME Shell's idle lightbox when an auth
 
 On 2026-12-03, the installed 290 host and companion reached the physical Wayland greeter on `seat0`. The raw capture socket returned a 1920×1080 PNG showing the Ubuntu login screen and clock, with `DP-1` enabled and powered on. The RustAdmin viewer stayed at **Connecting** after logout. The login screen image is available from the greeter, and delivery to the viewer still needs verification.
 
+All six viewer attempts passed authentication and left an `xrandr --query` process waiting under the host. The greeter login handler was waiting for that resolution query before replying to the viewer. Revision 291 advertises the captured monitor size directly. From SSH at the repository, install the 291 host package alongside the existing 290 companion and restart RustAdmin.
+
+```bash
+sudo apt install ./dist/linux/rustadmin_2.0.5.291_amd64.deb
+sudo systemctl restart rustadmin.service
+```
+
+Reconnect the viewer to test live video from the active greeter.
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.

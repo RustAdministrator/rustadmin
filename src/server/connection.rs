@@ -4806,6 +4806,13 @@ impl Connection {
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
             pi.encoding = Some(supported_encoding).into();
+            // An Xrandr query can block the greeter login response after logout.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let greeter_resolution = greeter_display.as_ref().map(|display| Resolution {
+                width: display.width,
+                height: display.height,
+                ..Default::default()
+            });
             let display_result = if let Some(display) = greeter_display {
                 super::display_service::publish_displays(std::slice::from_ref(&display));
                 Ok((vec![display], 0))
@@ -4838,11 +4845,14 @@ impl Connection {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {
                         pi.resolutions = Some(SupportedResolutions {
-                            resolutions: pi
-                                .displays
-                                .get(self.display_idx)
-                                .map(|d| crate::platform::resolutions(&d.name))
-                                .unwrap_or(vec![]),
+                            resolutions: match greeter_resolution {
+                                Some(resolution) => vec![resolution],
+                                None => pi
+                                    .displays
+                                    .get(self.display_idx)
+                                    .map(|d| crate::platform::resolutions(&d.name))
+                                    .unwrap_or_default(),
+                            },
                             ..Default::default()
                         })
                         .into();
