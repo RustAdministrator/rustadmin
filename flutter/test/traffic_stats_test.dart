@@ -9,7 +9,12 @@ String plain(String key) => key;
 void main() {
   test('bytes are shown in binary units with one decimal', () {
     expect(formatTrafficBytes(0, translateText: plain), '0 traffic-unit-B');
-    expect(formatTrafficBytes(1023, translateText: plain), '1023 traffic-unit-B');
+    expect(formatTrafficBytes(999, translateText: plain), '999 traffic-unit-B');
+    expect(formatTrafficBytes(1023, translateText: plain), '1.0 traffic-unit-KB');
+    expect(
+      formatTrafficBytes(1006 * 1024, translateText: plain),
+      '1.0 traffic-unit-MB',
+    );
     expect(formatTrafficBytes(1536, translateText: plain), '1.5 traffic-unit-KB');
     expect(
       formatTrafficBytes(5 * 1024 * 1024 * 1024 ~/ 2, translateText: plain),

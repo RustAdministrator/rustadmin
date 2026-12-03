@@ -145,13 +145,14 @@ class TrafficPeerMonth {
   }
 }
 
-/// 1536 → "1.5 KB" (binary units, one decimal from KB on).
+/// 1536 → "1.5 KB" (binary units, one decimal from KB on). A value moves to the next unit
+/// at 1000, so that no number has four digits before the point ("1006.8 KB" → "1.0 MB").
 String formatTrafficBytes(int bytes,
     {String Function(String) translateText = translate}) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   var value = bytes.toDouble();
   var unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
+  while (value >= 1000 && unit < units.length - 1) {
     value /= 1024;
     unit++;
   }
