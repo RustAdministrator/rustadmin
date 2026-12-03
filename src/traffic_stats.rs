@@ -108,6 +108,7 @@ static NETWORK: AtomicU8 = AtomicU8::new(if cfg!(target_os = "android") {
 
 /// Set by the Android app when the default network changes: 1 Wi-Fi (or Ethernet), 2 mobile
 /// data, 3 anything else.
+#[cfg(target_os = "android")]
 pub(crate) fn set_network_kind(kind: i32) {
     let kind = match kind {
         1 => NetworkKind::Wifi,
