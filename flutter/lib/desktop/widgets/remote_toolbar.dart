@@ -11,6 +11,7 @@ import 'package:flutter/widgets.dart' as flutter_widgets
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/clipboard_diagnostics_panel.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/common/widgets/shared_viewers.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/common/remote_toolbar_settings.dart';
 import 'package:flutter_hbb/common/remote_display_settings.dart';
@@ -3315,65 +3316,6 @@ class _SharedViewersMenu extends StatelessWidget {
 
   final FFI ffi;
 
-  Future<void> _confirmDisconnect(
-    int? selfId,
-    int epoch,
-    String title, {
-    int? viewerId,
-  }) async {
-    final roster = ffi.ffiModel.sharedViewers;
-    bool canDisconnect() =>
-        ffi.screenViewAuthority.accepts(epoch) &&
-        roster.canDisconnect &&
-        roster.selfId == selfId &&
-        roster.viewers.any((v) =>
-            v.id != selfId && (viewerId == null || v.id == viewerId));
-
-    if (!canDisconnect()) return;
-    final confirmed = await ffi.dialogManager.show<bool>((_, close, __) {
-      return AnimatedBuilder(
-        animation: roster,
-        builder: (context, _) {
-          final confirm = canDisconnect() ? () => close(true) : null;
-          return CustomAlertDialog(
-            title: Text(title),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (viewerId == null) ...[
-                  Text('${translate('Viewers to disconnect')} '
-                      '(${roster.viewers.where((v) => v.id != selfId).length})'),
-                  const SizedBox(height: 8),
-                ],
-                Text(translate('Your connection will stay open.')),
-              ],
-            ),
-            actions: [
-              dialogButton('Cancel', onPressed: () => close(false), isOutline: true),
-              dialogButton('Disconnect', onPressed: confirm),
-            ],
-            onSubmit: confirm,
-            onCancel: () => close(false),
-          );
-        },
-      );
-    });
-    if (confirmed != true || !canDisconnect()) return;
-    if (viewerId != null) {
-      await bind.sessionDisconnectSharedViewer(
-        sessionId: ffi.sessionId,
-        viewerId: viewerId,
-      );
-    } else if (roster.supportsDisconnectOthers) {
-      await bind.sessionDisconnectOtherViewers(sessionId: ffi.sessionId);
-    } else {
-      // Hosts at revision 283 accept one viewer ID per command.
-      await Future.wait(roster.viewers.where((v) => v.id != selfId).map((v) =>
-          bind.sessionDisconnectSharedViewer(sessionId: ffi.sessionId, viewerId: v.id)));
-    }
-  }
-
   Widget _viewerLabel(String name, bool isSelf) {
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -3401,16 +3343,8 @@ class _SharedViewersMenu extends StatelessWidget {
       ),
       const Divider(),
     ];
-    final names = <String>{};
-    final duplicateNames = <String>{};
-    for (final viewer in state.viewers) {
-      if (!names.add(viewer.name)) duplicateNames.add(viewer.name);
-    }
-    for (final viewer in state.viewers) {
-      final isSelf = viewer.id == state.selfId;
-      final viewerLabel = duplicateNames.contains(viewer.name)
-          ? '${viewer.name} (#${viewer.id})'
-          : viewer.name;
+    for (final (viewer, viewerLabel) in labeledSharedViewers(state.viewers)) {
+      final isSelf = viewer.id == selfId;
       final label = _viewerLabel(viewerLabel, isSelf);
       if (isSelf || !state.canDisconnect) {
         children.add(MenuButton(child: label, onPressed: null));
@@ -3425,10 +3359,11 @@ class _SharedViewersMenu extends StatelessWidget {
               child: Text(translate('Disconnect')),
               ffi: ffi,
               onPressed: () => unawaited(
-                _confirmDisconnect(
-                  selfId,
-                  epoch,
-                  translate('Disconnect {}?').replaceFirst('{}', viewerLabel),
+                confirmSharedViewerDisconnect(
+                  ffi,
+                  selfId: selfId,
+                  epoch: epoch,
+                  title: translate('Disconnect {}?').replaceFirst('{}', viewerLabel),
                   viewerId: viewer.id,
                 ),
               ),
@@ -3442,10 +3377,11 @@ class _SharedViewersMenu extends StatelessWidget {
       children.add(MenuButton(
         child: Text(translate('Disconnect Other')),
         ffi: ffi,
-        onPressed: () => unawaited(_confirmDisconnect(
-          selfId,
-          epoch,
-          translate('Disconnect all other viewers?'),
+        onPressed: () => unawaited(confirmSharedViewerDisconnect(
+          ffi,
+          selfId: selfId,
+          epoch: epoch,
+          title: translate('Disconnect all other viewers?'),
         )),
       ));
     }
@@ -3459,39 +3395,13 @@ class _SharedViewersMenu extends StatelessWidget {
       builder: (context, _) {
         final state = ffi.ffiModel.sharedViewers;
         if (!state.isShared) return const Offstage();
-        final count = state.viewers.length > 99
-            ? '99+'
-            : state.viewers.length.toString();
         return _IconSubmenuButton(
           menuId: _ToolbarMenuId.sharedViewers,
           tooltip: 'Connected viewers',
-          icon: Stack(
-            alignment: Alignment.center,
-            children: [
-              const Icon(Icons.people_alt_outlined, color: Colors.white),
-              Positioned(
-                right: 1,
-                top: 1,
-                child: DecoratedBox(
-                  decoration: const BoxDecoration(
-                    color: Colors.black87,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 3),
-                    child: Text(
-                      count,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w700,
-                        height: 1.1,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+          icon: SharedViewersIcon(
+            count: state.viewers.length,
+            size: _ToolbarTheme.buttonSize,
+            color: Colors.white,
           ),
           color: _ToolbarTheme.blueColor,
           hoverColor: _ToolbarTheme.hoverBlueColor,

@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/resource_modes.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
+import 'package:flutter_hbb/common/widgets/shared_viewers.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
@@ -508,6 +509,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byTooltip('Connected viewers'), findsOneWidget);
+      expect(tester.widget<Icon>(find.byIcon(Icons.people_alt_outlined)).size, 32);
       await tester.tap(find.byTooltip('Connected viewers'));
       await tester.pumpAndSettle();
       expect(find.text('Connected viewers (3)'), findsOneWidget);
@@ -598,6 +600,62 @@ void main() {
     },
     variant: TargetPlatformVariant.desktop(),
   );
+
+  testWidgets('mobile viewer list updates and uses the same disconnect gate', (
+    tester,
+  ) async {
+    const peerId = 'mobile-shared-viewers-peer';
+    final ffi = FFI(null)..id = peerId;
+    addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+    await tester.pumpWidget(MaterialApp(
+      navigatorKey: globalKey,
+      home: Scaffold(
+        body: TextButton(
+          onPressed: () => unawaited(showSharedViewersDialog(ffi)),
+          child: const Text('Connected viewers'),
+        ),
+      ),
+    ));
+
+    final listener = ffi.ffiModel.startEventListener(ffi.sessionId, peerId);
+    Future<void> setRoster(bool canDisconnect, {bool showOther = true}) async {
+      await listener({
+        'name': 'shared_viewers',
+        'data': jsonEncode({
+          'self_id': 12,
+          'can_disconnect': canDisconnect,
+          'viewers': [
+            {'id': 12, 'name': 'Phone'},
+            if (showOther) {'id': 17, 'name': 'Laptop'},
+          ],
+        }),
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await setRoster(false);
+    await tester.tap(find.text('Connected viewers'));
+    await tester.pumpAndSettle();
+    expect(find.text('Connected viewers (2)'), findsOneWidget);
+    expect(find.text('This connection'), findsOneWidget);
+    expect(find.text('Laptop'), findsOneWidget);
+    expect(find.byTooltip('Disconnect Laptop?'), findsNothing);
+
+    await setRoster(true);
+    await tester.tap(find.byTooltip('Disconnect Laptop?'));
+    await tester.pumpAndSettle();
+    expect(testImpl.sharedViewerCommands, isEmpty);
+    await tester.tap(find.widgetWithText(ElevatedButton, 'Disconnect'));
+    await tester.pumpAndSettle();
+    expect(testImpl.sharedViewerCommands, [17]);
+
+    await setRoster(true, showOther: false);
+    expect(find.text('Connected viewers (1)'), findsOneWidget);
+    expect(find.text('Laptop'), findsNothing);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets(
     'shared viewer menu confirms bulk disconnect and refreshes its roster',

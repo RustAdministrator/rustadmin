@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/block_rect.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/common/widgets/clipboard_diagnostics_panel.dart';
+import 'package:flutter_hbb/common/widgets/shared_viewers.dart';
 import 'package:flutter_hbb/common/foreground_clipboard_sync.dart';
 import 'package:flutter_hbb/common/widgets/edge_thickness_control.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -953,7 +954,10 @@ class _RemotePageState extends State<RemotePage>
     final ffiModel = Provider.of<FfiModel>(context);
     final cursorModel = Provider.of<CursorModel>(context);
     return ListenableBuilder(
-      listenable: gFFI.qualityMonitorModel.showListenable,
+      listenable: Listenable.merge([
+        gFFI.qualityMonitorModel.showListenable,
+        ffiModel.sharedViewers,
+      ]),
       builder: (context, _) => Obx(() {
         final pi = ffiModel.pi;
         final currentDisplay = CurrentDisplayState.find(widget.id).value;
@@ -1039,6 +1043,11 @@ class _RemotePageState extends State<RemotePage>
           qualityMonitorVisible: gFFI.qualityMonitorModel.showListenable.value,
           onQualityMonitor: () => unawaited(_toggleQualityMonitor()),
           qualityMonitorTooltip: translate('Quality monitor'),
+          sharedViewerCount: ffiModel.sharedViewers.viewers.length,
+          onSharedViewers: isWeb
+              ? null
+              : () => unawaited(showSharedViewersDialog(gFFI)),
+          sharedViewersTooltip: translate('Connected viewers'),
           monitors: monitors,
           cursorPosition:
               cursorModel.mobileViewportPosition - const Offset(8, 8),

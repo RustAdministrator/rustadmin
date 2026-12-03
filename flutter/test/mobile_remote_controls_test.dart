@@ -104,6 +104,8 @@ void main() {
     ValueChanged<MobileRemoteToolbarPlacementSettings>? onPlacementChanged,
     bool qualityMonitorVisible = false,
     VoidCallback? onQualityMonitor,
+    int sharedViewerCount = 0,
+    VoidCallback? onSharedViewers,
   }) => tester.pumpWidget(
     MaterialApp(
       theme: theme,
@@ -127,6 +129,8 @@ void main() {
             waitForFirstImage: false,
             qualityMonitorVisible: qualityMonitorVisible,
             onQualityMonitor: onQualityMonitor ?? () {},
+            sharedViewerCount: sharedViewerCount,
+            onSharedViewers: onSharedViewers,
             monitors: monitors,
             cursorPosition: cursorPosition,
             transparencySettings: transparencySettings,
@@ -137,6 +141,29 @@ void main() {
       ),
     ),
   );
+
+  testWidgets('mobile toolbar shows the shared viewer count and opens it', (
+    tester,
+  ) async {
+    var opened = false;
+    final control = find.byTooltip('Connected viewers');
+    void open() => opened = true;
+
+    await pumpToolbar(tester, sharedViewerCount: 1, onSharedViewers: open);
+    await tester.pumpAndSettle();
+    expect(control, findsNothing);
+
+    await pumpToolbar(tester, sharedViewerCount: 3, onSharedViewers: open);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: control, matching: find.text('3')), findsOneWidget);
+    expect(tester.widget<Icon>(find.byIcon(Icons.people_alt_outlined)).size, 24);
+    await tester.tap(control);
+    expect(opened, isTrue);
+
+    await pumpToolbar(tester, sharedViewerCount: 1, onSharedViewers: open);
+    await tester.pumpAndSettle();
+    expect(control, findsNothing);
+  }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('toolbar uses theme surface and icon-colored outline', (
     tester,

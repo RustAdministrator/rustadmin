@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../common/quality_monitor_settings.dart';
+import '../../common/widgets/shared_viewers.dart';
 import '../../consts.dart';
 
 export 'mobile_remote_text_edit.dart';
@@ -673,6 +674,9 @@ class MobileRemoteToolbar extends StatefulWidget {
     this.onGestureHelp,
     this.onMobileActions,
     this.onDebug,
+    this.sharedViewerCount = 0,
+    this.onSharedViewers,
+    this.sharedViewersTooltip = 'Connected viewers',
     this.monitors = const [],
     this.cursorPosition,
     this.transparencySettings =
@@ -695,6 +699,9 @@ class MobileRemoteToolbar extends StatefulWidget {
   final VoidCallback? onGestureHelp;
   final VoidCallback? onMobileActions;
   final VoidCallback? onDebug;
+  final int sharedViewerCount;
+  final VoidCallback? onSharedViewers;
+  final String sharedViewersTooltip;
   final List<MobileRemoteToolbarMonitor> monitors;
   final Offset? cursorPosition;
   final MobileRemoteToolbarTransparencySettings transparencySettings;
@@ -978,6 +985,19 @@ class _MobileRemoteToolbarState extends State<MobileRemoteToolbar> {
         onPressed: widget.onOptions,
       ),
       _qualityMonitorButton(extent),
+      if (widget.sharedViewerCount > 1 && widget.onSharedViewers != null)
+        SizedBox.fromSize(
+          size: _buttonSize(extent),
+          child: IconButton(
+            tooltip: widget.sharedViewersTooltip,
+            color: mobileRemoteToolbarForegroundColor(context),
+            iconSize: _iconSize,
+            padding: EdgeInsets.zero,
+            splashRadius: extent / 2,
+            onPressed: widget.onSharedViewers,
+            icon: SharedViewersIcon(count: widget.sharedViewerCount, size: _iconSize),
+          ),
+        ),
       for (final monitor in widget.monitors) _monitorButton(monitor, extent),
     ];
     if (widget.showInputControls) {
