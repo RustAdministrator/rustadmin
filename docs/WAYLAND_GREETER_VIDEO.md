@@ -61,6 +61,8 @@ sudo systemctl restart gdm.service
 
 Connect to the greeter, click the account and type the GNOME password in the viewer. Verify that GNOME accepts the password and that RustAdmin can reconnect to the physical desktop. Record what the original viewer does during login to guide the same-window handover work.
 
+On the AMD host, the revision 292 viewer controlled the greeter and signed in to GNOME. The desktop server opened its direct listener at 14:11:57 JST, about one second after GDM opened the user session. The viewer established its new QUIC connection at 14:12:13. The desktop capture and encoder were ready within one second of that connection. The old greeter server is terminated during the switch, leaving the viewer to discover the lost QUIC connection. The observed gap is consistent with the transport's 15-second idle timeout.
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.
