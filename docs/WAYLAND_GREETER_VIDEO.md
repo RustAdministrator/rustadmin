@@ -36,6 +36,8 @@ During the VP9 test the viewer showed black and the kernel reported `DP-1` conne
 
 The staged 290 companion also dismisses GNOME Shell's idle lightbox when an authorized capture finds the greeter blanked. It wakes a powered-off output and waits briefly for repaint before capturing. Install it before the next logout to test both parts of wake-up together. The existing GDM authentication screen remains in use.
 
+On 2026-12-03, the installed 290 host and companion reached the physical Wayland greeter on `seat0`. The raw capture socket returned a 1920×1080 PNG showing the Ubuntu login screen and clock, with `DP-1` enabled and powered on. The RustAdmin viewer stayed at **Connecting** after logout. The login screen image is available from the greeter, and delivery to the viewer still needs verification.
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.
