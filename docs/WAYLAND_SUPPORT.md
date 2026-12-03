@@ -39,7 +39,7 @@ For native RustAdmin support, the missing interface is an administrator-authoriz
 
 The GNOME Shell loader on the AMD host ignores external session mode files whose names already exist. Its `gdm` mode is built in, so a `gdm.json` file cannot enable physical greeter capture. The compositor needs a supported authorization path before RustAdmin can request the greeter's display. [GNOME Shell mode loader](https://github.com/GNOME/gnome-shell/blob/50.1/js/ui/sessionMode.js#L104-L134)
 
-Revision 289 stages an optional read-only companion for the physical GNOME greeter. The live `DP-1` test is the prerequisite for adding input and login handover. [Greeter video trial and rollback](WAYLAND_GREETER_VIDEO.md)
+Revision 291 delivered live video from the physical GNOME greeter on the AMD host's `DP-1`, using the optional 290 companion. The viewer showed the login screen and its advancing clock after logout. [Greeter video trial and rollback](WAYLAND_GREETER_VIDEO.md)
 
 Development and testing use the AMD host directly, with SSH available across graphical session changes. On 2026-12-02, logind reported a locked Wayland user session on `seat0`, GNOME reported an active screen lock, and the kernel reported `DP-1` connected. From the desktop user's bus, Mutter rejected an empty `org.gnome.Mutter.ScreenCast.CreateSession` request with `Session creation inhibited`, before monitor selection or streaming. Both SSH and the RustAdmin service remained active. This probe tested capture availability during lock. The GDM logout observation is recorded separately below.
 

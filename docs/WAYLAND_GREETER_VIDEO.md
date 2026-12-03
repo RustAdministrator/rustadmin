@@ -45,7 +45,7 @@ sudo apt install ./dist/linux/rustadmin_2.0.5.291_amd64.deb
 sudo systemctl restart rustadmin.service
 ```
 
-Reconnect the viewer to test live video from the active greeter.
+The AMD host running revision 291 and the 290 companion displayed the physical GNOME login screen in the viewer. The clock advanced, confirming live video after logout. Keyboard and mouse were disabled in this video-only test.
 
 ## Return to the signed-in desktop
 
