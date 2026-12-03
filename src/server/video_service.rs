@@ -1376,7 +1376,7 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
 
 #[cfg(target_os = "linux")]
 enum WaylandRecovery {
-    AfterUnlock(scrap::wayland::pipewire::ScreenCastClosed),
+    AfterUnlock(Option<scrap::wayland::pipewire::ScreenCastClosed>),
     AfterNewCapture,
 }
 
@@ -1391,10 +1391,7 @@ fn run_wayland(vs: VideoService, recovery: &mut Option<WaylandRecovery>) -> Resu
         match recovery.as_ref() {
             Some(WaylandRecovery::AfterUnlock(_)) if physical_session_locked() => {}
             Some(WaylandRecovery::AfterUnlock(closed)) => {
-                if closed.try_restore_once(|| {
-                    if !can_restore_screencast() {
-                        return false;
-                    }
+                let restore = || {
                     match ensure_inited() {
                         Ok(()) => true,
                         Err(err) => {
@@ -1402,7 +1399,12 @@ fn run_wayland(vs: VideoService, recovery: &mut Option<WaylandRecovery>) -> Resu
                             false
                         }
                     }
-                }) {
+                };
+                let restored = match closed {
+                    Some(portal) => portal.try_restore_once(|| can_restore_screencast() && restore()),
+                    None => restore(),
+                };
+                if restored {
                     break;
                 }
                 send_wayland_capture_status(&vs.sp, WAYLAND_CAPTURE_STOPPED);
@@ -1421,25 +1423,36 @@ fn run_wayland(vs: VideoService, recovery: &mut Option<WaylandRecovery>) -> Resu
     let Err(err) = run(vs.clone()) else {
         return Ok(());
     };
-    let Some(closed) = err.chain().find_map(|cause| {
+    let closed = err.chain().find_map(|cause| {
         cause.downcast_ref::<io::Error>()
             .and_then(io::Error::get_ref)
             .and_then(|source| source.downcast_ref::<ScreenCastClosed>())
-    }) else {
+    });
+    let drm_closed = super::wayland::drm_enabled()
+        && err.chain().any(|cause| {
+            cause.downcast_ref::<io::Error>()
+                .is_some_and(|error| error.kind() == io::ErrorKind::ConnectionAborted)
+        });
+    if closed.is_none() && !drm_closed {
         return Err(err);
-    };
+    }
+    if drm_closed {
+        super::wayland::clear();
+    }
     // GNOME closes the session while entering the lock screen. Give
     // logind time to publish LockedHint before classifying the closure.
     let until = Instant::now() + Duration::from_millis(600);
     while vs.active() && vs.has_subscribes() {
         if physical_session_locked() {
             send_wayland_capture_status(&vs.sp, WAYLAND_DESKTOP_LOCKED);
-            *recovery = Some(WaylandRecovery::AfterUnlock(closed.clone()));
+            *recovery = Some(WaylandRecovery::AfterUnlock(closed.cloned()));
             return Ok(());
         }
         if Instant::now() >= until {
-            send_wayland_capture_status(&vs.sp, WAYLAND_CAPTURE_STOPPED);
-            *recovery = Some(WaylandRecovery::AfterNewCapture);
+            if !drm_closed {
+                send_wayland_capture_status(&vs.sp, WAYLAND_CAPTURE_STOPPED);
+                *recovery = Some(WaylandRecovery::AfterNewCapture);
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(100));

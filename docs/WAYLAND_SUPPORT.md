@@ -31,6 +31,25 @@ Client revision 287 includes both Wayland changes and the Android reconnect chan
 
 On a private D-Bus session, one capture process handled cancellation, a portal failure, method timeouts during session creation and source/device selection, an empty stream list and an unanswered request lasting 180 seconds. The same process then enumerated one display from a simulated successful portal reply. This exercised the capture request and retry paths. The physical GNOME reboot result above was measured on revision 284.
 
+## Physical monitor selection through DRM
+
+Linux revision 297 can build upstream's DRM capture backend into the installed Debian package. In this mode the system service exports read-only DMA-BUFs for the active physical Wayland desktop. The desktop server converts them and sends the compositor's monitor names and positions through RustAdmin's existing display list. Select the monitor in the viewer's Display menu. Keyboard and pointer events use the existing Wayland input service. [RustDesk DRM capture](https://github.com/rustdesk/rustdesk/pull/15420) · [libdrmtap packet API](https://github.com/rustdesk-org/libdrmtap/blob/12600215d37ae66417a8dcef1e56c01ccf2933ac/include/drmtap.h)
+
+Build with `scripts/build_linux.sh --deb --drm`. The build uses Meson or `uvx`, Ninja, and the development packages for DRM, EGL and GLES. The resulting host package includes libdrmtap and uses the portal by default.
+
+Install the DRM-enabled host package. From SSH, run `sudo systemctl edit rustadmin.service` and add this drop-in.
+
+```ini
+[Service]
+Environment=RUSTADMIN_ALLOW_DRM_CAPTURE=1
+```
+
+Run `sudo systemctl restart rustadmin.service`, then reconnect to the logged-in Wayland desktop from the viewer. The host log should report `Using DRM for … physical Wayland display(s)`. On the AMD host, verify that the viewer shows a live frame from DP-1 and that its keyboard and mouse work. With more monitors attached, switch between them using Display and verify that input follows the selected monitor.
+
+To return to portal capture, remove the environment entry and restart the RustAdmin service. DRM capture in this release is scoped to the active, unlocked Wayland user session on seat0. The GNOME greeter uses its existing companion. Rotated outputs and DRM-specific cursor handling are outside this port.
+
+On the AMD host, a render-only test imported and composed two buffers allocated by the AMDGPU driver and verified the resulting pixels. The upstream layer test's EGL imports of synthetic `udmabuf` buffers fail on this host with `EGL_BAD_ALLOC`. The privileged capture example skipped scanout without `CAP_SYS_ADMIN`, so the remaining check is a live viewer connection through the installed service.
+
 ## Physical Wayland login screen on GNOME 50
 
 On the AMD host, the installed GNOME Shell 50.1 code enables screencasting in user mode. Both the GDM greeter and the unlock dialog inherit the restrictive default. On a physical display, Shell tells Mutter to inhibit remote access in those modes. Mutter closes active capture sessions and rejects new ones while inhibited. This is consistent with the last frame observed during the lock test. [GNOME Shell session modes](https://github.com/GNOME/gnome-shell/blob/50.1/js/ui/sessionMode.js#L21-L89) · [Shell remote-access policy](https://github.com/GNOME/gnome-shell/blob/50.1/js/ui/main.js#L138-L148) · [Mutter session manager](https://github.com/GNOME/mutter/blob/50.1/src/backends/meta-dbus-session-manager.c#L490-L511)

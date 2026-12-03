@@ -599,6 +599,13 @@ fn try_start_server_(desktop: Option<&Desktop>) -> ResultType<Option<Child>> {
     match desktop {
         Some(desktop) => {
             let mut envs = vec![];
+            #[cfg(feature = "drm")]
+            if let Some(value) = std::env::var_os(crate::ipc::drm::ALLOW_CAPTURE_ENV) {
+                envs.push((
+                    crate::ipc::drm::ALLOW_CAPTURE_ENV,
+                    value.to_string_lossy().into_owned(),
+                ));
+            }
             if !desktop.display.is_empty() {
                 envs.push(("DISPLAY", desktop.display.clone()));
             }
@@ -763,6 +770,10 @@ pub fn start_os_service() {
     stop_rustdesk_servers();
     stop_subprocess();
     start_uinput_service();
+    #[cfg(feature = "drm")]
+    if crate::ipc::drm::enabled() {
+        std::thread::spawn(|| allow_err!(crate::ipc::drm::serve()));
+    }
 
     std::thread::spawn(|| {
         allow_err!(crate::ipc::start(crate::POSTFIX_SERVICE));

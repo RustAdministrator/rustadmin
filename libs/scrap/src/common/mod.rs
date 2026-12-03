@@ -654,3 +654,5 @@ pub fn screen_size() -> (u16, u16, u16) {
 pub fn is_start() -> Option<bool> {
     android::is_start()
 }
+#[cfg(all(target_os = "linux", feature = "drm"))]
+pub mod drm;
