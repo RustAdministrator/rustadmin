@@ -807,6 +807,10 @@ impl<T: InvokeUiSession> Session<T> {
     /// decoded and nothing is played.
     pub fn update_app_hidden(&self, hidden: bool) {
         let changed = self.viewer_resources.lock().unwrap().set_app_hidden(hidden);
+        if hidden {
+            // A phone app off screen may be stopped without notice: write what was counted.
+            crate::traffic_stats::flush();
+        }
         if changed {
             log::info!("viewer application hidden={hidden}: id={}", self.get_id());
             self.send(Data::ResourcePolicyChanged);

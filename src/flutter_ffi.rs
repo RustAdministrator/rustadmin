@@ -3560,6 +3560,24 @@ pub fn main_on_main_window_close() {
     // may called more than one times
     #[cfg(windows)]
     crate::portable_service::client::drop_portable_service_shared_memory();
+    // Traffic statistics that still wait in memory.
+    crate::traffic_stats::flush();
+}
+
+/// Traffic statistics of outgoing sessions for a period ("this" month, "last" month, or the
+/// last N months), as JSON: totals, the networks, and the peers by traffic.
+pub fn main_get_traffic_stats(period: String) -> String {
+    crate::traffic_stats::summary(&period)
+}
+
+/// Traffic statistics of one peer ID, as JSON: every kept month, newest first.
+pub fn main_get_peer_traffic_stats(id: String) -> String {
+    crate::traffic_stats::peer(&id)
+}
+
+/// Clears the traffic statistics of `id`, or all of them when `id` is empty.
+pub fn main_reset_traffic_stats(id: String) {
+    crate::traffic_stats::reset((!id.is_empty()).then_some(id.as_str()));
 }
 
 pub fn main_current_is_wayland() -> SyncReturn<bool> {
@@ -4375,6 +4393,17 @@ pub mod server_side {
         _class: JClass,
     ) -> jboolean {
         jboolean::from(crate::server::is_clipboard_service_ok())
+    }
+
+    /// The network the phone uses now, for the traffic statistics: 1 Wi-Fi or Ethernet,
+    /// 2 mobile data, 3 anything else.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_setNetworkKind(
+        _env: JNIEnv,
+        _class: JClass,
+        kind: jni::sys::jint,
+    ) {
+        crate::traffic_stats::set_network_kind(kind);
     }
 
     #[no_mangle]
