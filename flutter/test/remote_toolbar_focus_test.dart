@@ -509,7 +509,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byTooltip('Connected viewers'), findsOneWidget);
-      expect(tester.widget<Icon>(find.byIcon(Icons.people_alt_outlined)).size, 32);
+      final people = find.byIcon(Icons.people_alt_outlined);
+      final debug = find.byIcon(Icons.bug_report_outlined);
+      expect(tester.getSize(people), const Size.square(24));
+      expect(tester.getSize(debug), const Size.square(24));
+      expect(tester.getSize(find.byTooltip('Connected viewers')), const Size.square(32));
       await tester.tap(find.byTooltip('Connected viewers'));
       await tester.pumpAndSettle();
       expect(find.text('Connected viewers (3)'), findsOneWidget);
