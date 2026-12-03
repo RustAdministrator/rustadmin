@@ -1,6 +1,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Shell from 'gi://Shell';
+import {startInput} from './input.js';
 
 const LOGIN1 = 'org.freedesktop.login1';
 const SESSION = 'org.freedesktop.login1.Session';
@@ -36,7 +37,7 @@ async function physicalGreeterSession(uid) {
     return id;
 }
 
-export function start(layoutManager, sessionMode, screenShield) {
+export function start(layoutManager, sessionMode, screenShield, inputMethod) {
     if (!sessionMode.isGreeter || global.backend.is_headless())
         return null;
 
@@ -87,7 +88,10 @@ export function start(layoutManager, sessionMode, screenShield) {
         if (!monitor)
             return;
         const png = Gio.MemoryOutputStream.new_resizable();
-        await screenshot.screenshot_area(monitor.x, monitor.y, monitor.width, monitor.height, png);
+        if (layoutManager.monitors.length === 1)
+            await screenshot.screenshot(true, png);
+        else
+            await screenshot.screenshot_area(monitor.x, monitor.y, monitor.width, monitor.height, png);
         png.close(null);
         const bytes = png.steal_as_bytes();
         if (bytes.get_size() > MAX_PNG_BYTES ||
@@ -126,5 +130,11 @@ export function start(layoutManager, sessionMode, screenShield) {
         return true;
     });
     service.start();
-    return service;
+    const services = [service];
+    try {
+        services.push(startInput(layoutManager, sessionMode, inputMethod, uid, physicalGreeterSession));
+    } catch (error) {
+        logError(error, 'RustAdmin greeter input startup');
+    }
+    return services;
 }

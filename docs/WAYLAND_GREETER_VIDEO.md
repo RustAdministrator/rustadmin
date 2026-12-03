@@ -2,7 +2,7 @@
 
 Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)
 
-The companion checks the active logind session on `seat0` before and after each frame. It accepts local capture requests only from UID 0. RustAdmin checks the socket peer against the current Wayland greeter UID and requests its first frame after viewer authentication. Greeter sessions accept video refresh and feedback messages. Keyboard, mouse and changes to the host remain disabled during this trial.
+The companion checks the active logind session on `seat0` before and after each frame. It accepts local capture requests only from UID 0. RustAdmin checks the socket peer against the current Wayland greeter UID and requests its first frame after viewer authentication. Greeter sessions accept video refresh and feedback messages. Revisions 289 through 291 share video only.
 
 ## Build and inspect the packages
 
@@ -47,6 +47,20 @@ sudo systemctl restart rustadmin.service
 
 The AMD host running revision 291 and the 290 companion displayed the physical GNOME login screen in the viewer. The clock advanced, confirming live video after logout. Keyboard and mouse were disabled in this video-only test.
 
+## Check greeter keyboard and mouse
+
+Revision 292 stages keyboard and mouse control for one authenticated viewer with the host's keyboard permission. The companion applies events inside the active physical GDM compositor and releases held keys and buttons when the viewer disconnects. GNOME handles account authentication. The RustAdmin service currently changes server processes when the user session starts, so reconnect to the signed-in desktop if the viewer closes.
+
+From SSH at the repository, install both packages and restart RustAdmin and GDM. On the AMD host, GDM can sign in automatically after this restart. If it does, connect to the physical desktop and log out once to start the updated greeter.
+
+```bash
+sudo apt install ./dist/linux/rustadmin_2.0.5.292_amd64.deb ./dist/linux/rustadmin-greeter-video_2.0.5.292_amd64.deb
+sudo systemctl restart rustadmin.service
+sudo systemctl restart gdm.service
+```
+
+Connect to the greeter, click the account and type the GNOME password in the viewer. Verify that GNOME accepts the password and that RustAdmin can reconnect to the physical desktop. Record what the original viewer does during login to guide the same-window handover work.
+
 ## Return to the signed-in desktop
 
 On the AMD host, GDM automatic login is enabled. Restarting GDM from SSH starts a new graphical login on the physical seat.
@@ -63,4 +77,4 @@ sudo apt install --allow-downgrades ./dist/linux/rustadmin_2.0.5.288_amd64.deb
 sudo systemctl restart gdm.service
 ```
 
-Once the live video test passes, add keyboard and mouse control restricted to the same active greeter. Then test GDM login and the handover to the newly signed-in physical desktop in the same viewer window.
+The remaining step after the greeter input test is to resume the physical desktop in the same viewer window after successful GDM login.

@@ -2006,6 +2006,8 @@ pub struct Connection {
     keyboard: bool,
     #[cfg(target_os = "linux")]
     greeter_view: bool,
+    #[cfg(target_os = "linux")]
+    greeter_input: Option<super::greeter::GreeterInput>,
     clipboard: bool,
     audio: bool,
     file: bool,
@@ -2382,6 +2384,8 @@ impl Connection {
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
             #[cfg(target_os = "linux")]
             greeter_view: false,
+            #[cfg(target_os = "linux")]
+            greeter_input: None,
             clipboard: Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
@@ -4533,9 +4537,18 @@ impl Connection {
         #[cfg(not(target_os = "linux"))]
         let greeter_display: Option<DisplayInfo> = None;
         #[cfg(target_os = "linux")]
-        if greeter_display.is_some() {
+        if let Some(display) = greeter_display.as_ref() {
             self.greeter_view = true;
-            self.keyboard = false;
+            if self.keyboard {
+                match super::greeter::GreeterInput::connect(display) {
+                    Ok(input) => self.greeter_input = Some(input),
+                    Err(error) => log::info!("Physical GDM input unavailable: {error}"),
+                }
+            }
+            self.keyboard = self.greeter_input.is_some();
+            self.disable_keyboard = self.options_in_login.as_ref().is_some_and(|options| {
+                options.disable_keyboard.enum_value_or_default() == BoolOption::Yes
+            });
             self.clipboard = false;
             self.audio = false;
             self.file = false;
@@ -4863,7 +4876,7 @@ impl Connection {
                     #[cfg(target_os = "linux")]
                     {
                         // use rdp_input when uinput is not available in wayland. Ex: flatpak
-                        if input_service::wayland_use_rdp_input() {
+                        if !self.greeter_view && input_service::wayland_use_rdp_input() {
                             let _ = setup_rdp_input().await;
                         }
                     }
@@ -5044,6 +5057,10 @@ impl Connection {
 
     #[inline]
     fn can_sub_cursor_tracking_services(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.greeter_view {
+            return false;
+        }
         cursor_tracking_allowed(self.peer_keyboard_enabled(), self.show_remote_cursor)
     }
 
@@ -5386,6 +5403,11 @@ impl Connection {
                 me.set_chr(code);
             }
         }
+        #[cfg(target_os = "linux")]
+        if self.greeter_view {
+            self.send_greeter_input(|input| input.key(&me));
+            return;
+        }
         if is_enter(&me) {
             CLICK_TIME.store(get_time(), Ordering::SeqCst);
         }
@@ -5433,6 +5455,11 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn release_pressed_modifiers_via_input(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.greeter_view {
+            self.send_greeter_input(super::greeter::GreeterInput::reset);
+            return;
+        }
         let pressed = self.pressed_modifiers.drain().collect::<Vec<_>>();
         for key in pressed {
             if let Some(code) = platform_keycode_from_rdev_key(key) {
@@ -5442,6 +5469,20 @@ impl Connection {
                 self.input_key(event, false);
             } else {
                 rdev::simulate(&rdev::EventType::KeyRelease(key)).ok();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn send_greeter_input(
+        &mut self,
+        send: impl FnOnce(&mut super::greeter::GreeterInput) -> std::io::Result<()>,
+    ) {
+        if let Some(input) = self.greeter_input.as_mut() {
+            if let Err(error) = send(input) {
+                log::info!("Physical GDM input disconnected: {error}");
+                self.greeter_input = None;
+                self.keyboard = false;
             }
         }
     }
@@ -6623,6 +6664,14 @@ impl Connection {
                 #[allow(unused_mut)]
                 Some(message::Union::MouseEvent(mut me)) => {
                     let decision = self.authorize_remote_input(RemoteInputKind::Mouse);
+                    #[cfg(target_os = "linux")]
+                    if self.greeter_view {
+                        if decision == RemoteInputDecision::Control {
+                            self.send_greeter_input(|input| input.mouse(&me));
+                        }
+                        self.update_auto_disconnect_timer();
+                        return true;
+                    }
                     if decision == RemoteInputDecision::Deny {
                         if !self.is_authed_view_camera_conn() {
                             self.update_auto_disconnect_timer();
@@ -7370,6 +7419,18 @@ impl Connection {
                         crate::clipboard::log_remote_debug_event(event);
                     }
                     Some(misc::Union::Option(o)) => {
+                        #[cfg(target_os = "linux")]
+                        if self.greeter_view {
+                            match o.disable_keyboard.enum_value_or_default() {
+                                BoolOption::Yes => {
+                                    self.disable_keyboard = true;
+                                    self.revoke_remote_input_authorization();
+                                }
+                                BoolOption::No => self.disable_keyboard = false,
+                                BoolOption::NotSet => {}
+                            }
+                            return true;
+                        }
                         let o = match self.session_conn_type() {
                             Some(conn_type) => super::session_scope::scoped_option(conn_type, &o),
                             None => o,

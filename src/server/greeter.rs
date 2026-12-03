@@ -19,19 +19,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod input;
+pub(super) use input::GreeterInput;
+
 const MAX_PNG_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;
 const FRAME_INTERVAL: Duration = Duration::from_millis(750);
 static GREETER_UID: Mutex<Option<u32>> = Mutex::new(None);
 
 pub(super) fn accepts_viewer_message(msg: &Message) -> bool {
-    matches!(msg.union, Some(message::Union::TestDelay(_)))
+    matches!(msg.union, Some(message::Union::TestDelay(_)
+        | message::Union::MouseEvent(_)
+        | message::Union::KeyEvent(_)
+        | message::Union::KeyboardInput(_)))
         || matches!(
             &msg.union,
             Some(message::Union::Misc(update))
                 if matches!(
                     &update.union,
                     Some(misc::Union::CaptureDisplays(_)
+                        | misc::Union::Option(_)
                         | misc::Union::SwitchDisplay(_)
                         | misc::Union::RefreshVideo(_)
                         | misc::Union::RefreshVideoDisplay(_)
@@ -203,16 +210,20 @@ mod tests {
     }
 
     #[test]
-    fn greeter_view_accepts_video_feedback_and_ignores_changes_to_the_host() {
+    fn greeter_accepts_input_and_video_feedback_but_ignores_host_actions() {
         let mut request = Message::new();
         let mut event = hbb_common::message_proto::Misc::new();
         event.set_refresh_video(true);
         request.set_misc(event);
         assert!(accepts_viewer_message(&request));
         request.set_key_event(hbb_common::message_proto::KeyEvent::new());
+        assert!(accepts_viewer_message(&request));
+        request.set_mouse_event(hbb_common::message_proto::MouseEvent::new());
+        assert!(accepts_viewer_message(&request));
+        request.set_clipboard(hbb_common::message_proto::Clipboard::new());
         assert!(!accepts_viewer_message(&request));
         let mut event = hbb_common::message_proto::Misc::new();
-        event.set_option(hbb_common::message_proto::OptionMessage::new());
+        event.set_restart_remote_device(true);
         request.set_misc(event);
         assert!(!accepts_viewer_message(&request));
     }

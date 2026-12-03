@@ -15,7 +15,7 @@ root_runtime="${pkg}${runtime}"
 unit_dropin="${pkg}/usr/lib/systemd/user/org.gnome.Shell@gdm.service.d"
 
 install -d "$root_runtime" "$unit_dropin" "${pkg}/DEBIAN" "${repo_root}/dist/linux"
-install -m644 "${repo_root}/res/gnome-greeter/capture.js" "$root_runtime/capture.js"
+install -m644 "${repo_root}/res/gnome-greeter/capture.js" "${repo_root}/res/gnome-greeter/input.js" "$root_runtime/"
 gresource extract "$shell_library" /org/gnome/shell/ui/main.js > "$root_runtime/main.js"
 python3 - "$root_runtime/main.js" <<'PY'
 from pathlib import Path
@@ -30,7 +30,7 @@ hook = """\
         if (sessionMode.isGreeter && !global.backend.is_headless()) {
             import('file:///usr/lib/rustadmin-greeter-video/capture.js')
                 .then(module => {
-                    rustadminGreeterVideo = module.start(layoutManager, sessionMode, screenShield);
+                    rustadminGreeterVideo = module.start(layoutManager, sessionMode, screenShield, inputMethod);
                 })
                 .catch(error => logError(error, 'RustAdmin greeter startup'));
         }
@@ -61,7 +61,7 @@ Version: 2.0.5.$app_version
 Architecture: $arch
 Maintainer: RustAdministrator
 Depends: gnome-shell, rustadmin (>= 2.0.5.$app_version)
-Description: Experimental read-only RustAdmin capture for the physical GNOME greeter
+Description: Experimental RustAdmin remote access for the physical GNOME greeter
  Installs an opt-in GNOME Shell greeter companion for RustAdmin.
 EOF
 

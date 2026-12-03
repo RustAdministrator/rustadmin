@@ -1716,7 +1716,7 @@ fn simulate_(event_type: &EventType) {
 }
 
 #[inline]
-fn control_key_value_to_key(value: i32) -> Option<Key> {
+pub(super) fn control_key_value_to_key(value: i32) -> Option<Key> {
     KEY_MAP.get(&value).and_then(|k| Some(*k))
 }
 
