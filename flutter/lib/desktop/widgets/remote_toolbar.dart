@@ -286,11 +286,30 @@ class _ToolbarTheme {
                 BorderRadius.circular(_ToolbarTheme.menuBorderRadius))),
         padding: MaterialStateProperty.all(_ToolbarTheme.menuPadding),
       );
-  static final defaultMenuButtonStyle = ButtonStyle(
-    backgroundColor: MaterialStatePropertyAll(Colors.transparent),
-    padding: MaterialStatePropertyAll(EdgeInsets.zero),
-    overlayColor: MaterialStatePropertyAll(Colors.transparent),
-  );
+  static ButtonStyle buttonStyle(
+    BuildContext context,
+    Size size,
+    Color color,
+    Color hoverColor,
+  ) =>
+      ButtonStyle(
+        fixedSize: WidgetStatePropertyAll(size),
+        minimumSize: const WidgetStatePropertyAll(Size.zero),
+        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+        visualDensity: VisualDensity.standard,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        alignment: Alignment.center,
+        textStyle: WidgetStatePropertyAll(Theme.of(context).textTheme.bodyMedium),
+        shape: const WidgetStatePropertyAll(RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(iconRadius)),
+        )),
+        backgroundColor: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.hovered) ? hoverColor : color,
+        ),
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        // The desktop text button theme shifts text upwards.
+        foregroundBuilder: (_, __, child) => child!,
+      );
 
   static Widget borderWrapper(
       BuildContext context, Widget child, BorderRadius borderRadius) {
@@ -1392,6 +1411,9 @@ class _MonitorMenu extends StatelessWidget {
       if (rect == null) {
         return Offstage();
       }
+      const slotSize = _ToolbarTheme.buttonSize;
+      const inset = slotSize / 8;
+      const previewExtent = slotSize - 2 * inset;
 
       if (stackVertically) {
         final displaySizes = pi.displays.map((d) {
@@ -1402,13 +1424,12 @@ class _MonitorMenu extends StatelessWidget {
           return Offstage();
         }
 
-        final slotSize = _ToolbarTheme.buttonSize;
         final maxWidth = displaySizes
             .map((size) => size.width)
             .reduce((a, b) => math.max(a, b));
-        final scale = slotSize / maxWidth;
+        final scale = previewExtent / maxWidth;
         final children = <Widget>[];
-        var top = 0.0;
+        var top = inset;
         for (final i in pi.monitorOrder) {
           final size = displaySizes[i];
           final monitorWidth = size.width * scale;
@@ -1445,7 +1466,7 @@ class _MonitorMenu extends StatelessWidget {
         }
 
         width.value = slotSize;
-        height.value = top;
+        height.value = top + inset;
         return SizedBox(
           width: width.value,
           height: height.value,
@@ -1455,9 +1476,7 @@ class _MonitorMenu extends StatelessWidget {
         );
       }
 
-      final scale = _ToolbarTheme.buttonSize / rect.height * 0.75;
-      final startY = (_ToolbarTheme.buttonSize - rect.height * scale) * 0.5;
-      final startX = startY;
+      final scale = previewExtent / rect.height;
 
       final children = <Widget>[];
       for (var i = 0; i < pi.displays.length; i++) {
@@ -1470,8 +1489,8 @@ class _MonitorMenu extends StatelessWidget {
                 : dHeight * scale) *
             0.65;
         children.add(Positioned(
-          left: (d.x - rect.left) * scale + startX,
-          top: (d.y - rect.top) * scale + startY,
+          left: (d.x - rect.left) * scale + inset,
+          top: (d.y - rect.top) * scale + inset,
           width: dWidth * scale,
           height: dHeight * scale,
           child: Container(
@@ -1496,11 +1515,11 @@ class _MonitorMenu extends StatelessWidget {
           ),
         ));
       }
-      width.value = rect.width * scale + startX * 2;
-      height.value = _ToolbarTheme.buttonSize;
+      width.value = rect.width * scale + 2 * inset;
+      height.value = slotSize;
       return SizedBox(
         width: width.value,
-        height: rect.height * scale + startY * 2,
+        height: height.value,
         child: Stack(
           children: children,
         ),
@@ -3536,7 +3555,7 @@ Widget _toolbarButtonArtwork(Widget? icon, String? assetName) {
   );
 }
 
-class _IconMenuButton extends StatefulWidget {
+class _IconMenuButton extends StatelessWidget {
   final String? assetName;
   final Widget? icon;
   final String tooltip;
@@ -3566,61 +3585,41 @@ class _IconMenuButton extends StatefulWidget {
   }) : super(key: key);
 
   @override
-  State<_IconMenuButton> createState() => _IconMenuButtonState();
-}
-
-class _IconMenuButtonState extends State<_IconMenuButton> {
-  bool hover = false;
-
-  @override
   Widget build(BuildContext context) {
     final menuLifecycle = _ToolbarMenuLifecycleScope.maybeOf(context);
-    final icon = _toolbarButtonArtwork(widget.icon, widget.assetName);
-    Widget button = Padding(
-      padding: _toolbarItemMargin(
-        context,
-        hMargin: widget.hMargin,
-        vMargin: widget.vMargin,
-        useToolbarSpacing: widget.topLevel || widget.useToolbarSpacing,
-      ),
-      child: SizedBox(
-        width: widget.width ?? _ToolbarTheme.buttonSize,
-        height: widget.height ?? _ToolbarTheme.buttonSize,
+    final size = Size(
+      width ?? _ToolbarTheme.buttonSize,
+      height ?? _ToolbarTheme.buttonSize,
+    );
+    return Tooltip(
+      message: tooltip,
+      child: Padding(
+        padding: _toolbarItemMargin(
+          context,
+          hMargin: hMargin,
+          vMargin: vMargin,
+          useToolbarSpacing: topLevel || useToolbarSpacing,
+        ),
         child: MenuItemButton(
-            style: ButtonStyle(
-                backgroundColor: MaterialStatePropertyAll(Colors.transparent),
-                padding: MaterialStatePropertyAll(EdgeInsets.zero),
-                overlayColor: MaterialStatePropertyAll(Colors.transparent)),
-            onHover: (value) => setState(() {
-                  hover = value;
-                }),
-            onPressed: widget.onPressed == null
-                ? null
-                : () {
-                    if (widget.topLevel) {
-                      menuLifecycle?.interaction.menus.closeAll();
-                    }
-                    widget.onPressed?.call();
-                  },
-            child: Tooltip(
-              message: translate(widget.tooltip),
-              child: Material(
-                  type: MaterialType.transparency,
-                  child: Ink(
-                      decoration: BoxDecoration(
-                        borderRadius:
-                            BorderRadius.circular(_ToolbarTheme.iconRadius),
-                        color: hover ? widget.hoverColor : widget.color,
-                      ),
-                      child: icon)),
-            )),
+          style: _ToolbarTheme.buttonStyle(context, size, color, hoverColor),
+          onPressed: onPressed == null
+              ? null
+              : () {
+                  if (topLevel) {
+                    menuLifecycle?.interaction.menus.closeAll();
+                  }
+                  onPressed?.call();
+                },
+          child: Tooltip(
+            message: translate(tooltip),
+            child: SizedBox.fromSize(
+              size: size,
+              child: _toolbarButtonArtwork(icon, assetName),
+            ),
+          ),
+        ),
       ),
     );
-    button = Tooltip(
-      message: widget.tooltip,
-      child: button,
-    );
-    return button;
   }
 }
 
@@ -3657,7 +3656,6 @@ class _IconSubmenuButton extends StatefulWidget {
 }
 
 class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
-  bool hover = false;
   final MenuController _menuController = MenuController();
   final FocusNode _focusNode = FocusNode(debugLabel: 'toolbarMenuButton');
   late final ToolbarMenuHandle _menuHandle;
@@ -3701,30 +3699,18 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
     super.dispose();
   }
 
-  @override // discard @protected
-  void setState(VoidCallback fn) {
-    super.setState(fn);
-  }
-
   @override
   Widget build(BuildContext context) {
-    final icon = _toolbarButtonArtwork(widget.icon, widget.svg);
+    final size = Size(
+      widget.width ?? _ToolbarTheme.buttonSize,
+      widget.height ?? _ToolbarTheme.buttonSize,
+    );
     final buttonChild = Tooltip(
       message: translate(widget.tooltip),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Ink(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(_ToolbarTheme.iconRadius),
-            color: hover ? widget.hoverColor : widget.color,
-          ),
-          child: icon,
-        ),
-      ),
+      child: _toolbarButtonArtwork(widget.icon, widget.svg),
     );
-    final button = SizedBox(
-      width: widget.width ?? _ToolbarTheme.buttonSize,
-      height: widget.height ?? _ToolbarTheme.buttonSize,
+    return Padding(
+      padding: _toolbarItemMargin(context),
       child: MenuAnchor(
         controller: _menuController,
         childFocusNode: _focusNode,
@@ -3761,10 +3747,12 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
             onPointerCancel: (_) => _interaction?.cancelMenuPointer(widget.menuId),
             child: TextButton(
               focusNode: _focusNode,
-              style: _ToolbarTheme.defaultMenuButtonStyle,
-              onHover: (value) => setState(() {
-                hover = value;
-              }),
+              style: _ToolbarTheme.buttonStyle(
+                context,
+                size,
+                widget.color,
+                widget.hoverColor,
+              ),
               onPressed: () => _interaction?.activateMenuFromButton(widget.menuId),
               child: child ?? buttonChild,
             ),
@@ -3772,10 +3760,6 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
         ),
         child: buttonChild,
       ),
-    );
-    return Padding(
-      padding: _toolbarItemMargin(context),
-      child: button,
     );
   }
 }

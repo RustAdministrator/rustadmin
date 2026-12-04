@@ -272,6 +272,50 @@ void main() {
 
   for (final vertical in [false, true]) {
     testWidgets(
+      'toolbar button artwork and backgrounds are centered (vertical: $vertical)',
+      (tester) async {
+        const peerId = 'toolbar-button-layout-peer';
+        initSharedStates(peerId);
+        addTearDown(() => removeSharedStates(peerId));
+        testImpl.toolbarOrientation = vertical ? 'vertical' : '';
+        addTearDown(() => testImpl.toolbarOrientation = '');
+        final ffi = FFI(null)..id = peerId;
+        addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+
+        await tester.pumpWidget(
+          _resourceToolbar(ffi, vertical: vertical, pinned: true),
+        );
+        await tester.pumpAndSettle();
+
+        double crossAxis(Offset center) => vertical ? center.dx : center.dy;
+        final centerLine =
+            crossAxis(tester.getCenter(find.byIcon(Icons.drag_indicator)));
+        for (final (artwork, color) in [
+          (find.byIcon(Icons.bug_report_outlined), MyTheme.button),
+          (find.byIcon(Icons.expand_less), Colors.grey[800]),
+        ]) {
+          expect(
+            crossAxis(tester.getCenter(artwork)),
+            closeTo(centerLine, 0.01),
+          );
+          final surface = find.ancestor(
+            of: artwork,
+            matching: find.byWidgetPredicate(
+              (widget) => widget is Material && widget.color == color,
+            ),
+          );
+          expect(surface, findsOneWidget);
+          expect(tester.getSize(surface), const Size.square(32));
+          expect(tester.getCenter(artwork), tester.getCenter(surface));
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      },
+      variant: TargetPlatformVariant.desktop(),
+    );
+
+    testWidgets(
       'resource submenus retain selections and independent writes (vertical: $vertical)',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1600, 1000));
@@ -1265,11 +1309,14 @@ void main() {
     expect(rawKeyFocusNode.hasFocus, isTrue);
 
     expect(find.text('QM'), findsOneWidget);
-    final qmInk = find
-        .ancestor(of: find.text('QM'), matching: find.byType(Ink))
-        .first;
+    final qmSurface = find.ancestor(
+      of: find.text('QM'),
+      matching: find.byWidgetPredicate(
+        (widget) => widget is Material && widget.color == Colors.grey[800],
+      ),
+    );
     expect(
-      tester.getSize(qmInk),
+      tester.getSize(qmSurface),
       const Size.square(32),
       reason: 'QM must use the same stable square surface as toolbar icons',
     );
