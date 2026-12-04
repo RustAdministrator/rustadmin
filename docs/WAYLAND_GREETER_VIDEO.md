@@ -6,11 +6,16 @@ The companion checks the active logind session on `seat0` before and after each 
 
 ## Build and inspect the packages
 
-Build the regular Linux Debian package with `scripts/build_linux.sh`, then run the following on a machine with the target GNOME Shell package installed.
+To build matching app and companion Debian packages in one command, run
+`scripts/build_linux.sh --deb --greeter-companion` on a machine with the
+compatible target GNOME Shell package installed. Add `--hwcodec` and set
+`RUSTADMIN_LINUX_CODEC_ROOT` to select the app's FFmpeg codec prefix. Both
+packages use `RUSTADMIN_LINUX_DIST_DIR`, which defaults to `dist/linux`.
+
+To rebuild just the companion, run the standalone script.
 
 ```bash
 bash scripts/build_greeter_video_deb.sh
-dpkg-deb --info dist/linux/rustadmin-greeter-video_2.0.5.289_amd64.deb
 ```
 
 For the AMD host, revision 288 remains available in `dist/linux` for rollback. Use SSH to install both revision 289 packages.

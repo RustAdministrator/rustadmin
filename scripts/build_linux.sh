@@ -4,8 +4,13 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage: scripts/build_linux.sh [--clean] [--hwcodec] [--drm] [--skip-cargo] [--package zip|deb|all] [--deb]
+                              [--greeter-companion]
                               [--flutter-channel stable|beta] [--update-flutter]
                               [--allow-outdated-flutter]
+
+--greeter-companion also packages the physical GNOME login-screen companion
+for the GNOME Shell version installed on the build machine. Use with --deb
+or --package all.
 
 The Flutter SDK is checked against the newest release of the channel (default: stable) at
 every build. An older SDK stops the build, unless --update-flutter switches it to that
@@ -33,7 +38,7 @@ Environment overrides:
   RUSTADMIN_LINUX_CODEC_LINK_MODE
                               FFmpeg link mode for hwcodec: auto, static, or dynamic.
                               Default: auto.
-  RUSTADMIN_LINUX_DIST_DIR    Release zip output dir. Default: dist/linux
+  RUSTADMIN_LINUX_DIST_DIR    Release output directory. Default: dist/linux
   PUB_CACHE                   Dart package cache. Default: $XDG_CACHE_HOME/rustadmin/flutter-pub-cache-linux,
                               or $HOME/.cache/rustadmin/flutter-pub-cache-linux.
   CARGO_TARGET_DIR            Cargo output dir. Default: target
@@ -45,6 +50,7 @@ USAGE
 clean=0
 hwcodec=0
 drm=0
+greeter_companion=0
 skip_cargo=0
 package_mode="zip"
 skip_bridge_gen="${RUSTADMIN_SKIP_BRIDGE_GEN:-${RUSTDESK_SKIP_BRIDGE_GEN:-0}}"
@@ -63,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     --clean) clean=1 ;;
     --hwcodec) hwcodec=1 ;;
     --drm) drm=1 ;;
+    --greeter-companion) greeter_companion=1 ;;
     --skip-cargo) skip_cargo=1 ;;
     --deb) package_mode="deb" ;;
     --update-flutter) update_flutter=1 ;;
@@ -95,9 +102,14 @@ done
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 flutter_dir="$repo_root/flutter"
 drmtap_dir="$repo_root/.local/drmtap"
+dist_dir="${RUSTADMIN_LINUX_DIST_DIR:-$repo_root/dist/linux}"
 
 if [[ "$drm" -eq 1 && "$package_mode" == zip ]]; then
   echo "--drm requires an installed system service. Use --deb or --package all." >&2
+  exit 2
+fi
+if [[ "$greeter_companion" -eq 1 && "$package_mode" == zip ]]; then
+  echo "--greeter-companion requires --deb or --package all." >&2
   exit 2
 fi
 
@@ -435,7 +447,6 @@ sync_cargo_artifacts_for_flutter() {
 
 package_release_zip() {
   local bundle_dir="$flutter_dir/build/linux/x64/release/bundle"
-  local dist_dir="${RUSTADMIN_LINUX_DIST_DIR:-$repo_root/dist/linux}"
   local archive_path="$dist_dir/$archive_name"
   local zip_source_dir="$bundle_dir"
   local zip_stage=""
@@ -464,7 +475,6 @@ package_release_zip() {
 
 package_release_deb() {
   local bundle_dir="$flutter_dir/build/linux/x64/release/bundle"
-  local dist_dir="${RUSTADMIN_LINUX_DIST_DIR:-$repo_root/dist/linux}"
   local deb_version="${version}.${revision}"
 
   if [[ ! -d "$bundle_dir" ]]; then
@@ -492,6 +502,10 @@ package_release_deb() {
     --bundle "$bundle_dir" \
     --output "$dist_dir" \
     --version "$deb_version" "${drm_args[@]}"
+
+  if [[ "$greeter_companion" -eq 1 ]]; then
+    RUSTADMIN_LINUX_DIST_DIR="$dist_dir" bash "$repo_root/scripts/build_greeter_video_deb.sh"
+  fi
 }
 
 read_version_info

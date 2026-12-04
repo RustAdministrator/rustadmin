@@ -3,6 +3,7 @@ set -euo pipefail
 umask 022
 
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+dist_dir="${RUSTADMIN_LINUX_DIST_DIR:-$repo_root/dist/linux}"
 shell_version="$(dpkg-query -W -f='${Version}' gnome-shell)"
 shell_library="$(dpkg-query -L gnome-shell | sed -n '/\/libshell-[0-9]*\.so$/p')"
 version="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${repo_root}/Cargo.toml" | head -n 1)"
@@ -20,7 +21,7 @@ runtime="/usr/lib/rustadmin-greeter-video"
 root_runtime="${pkg}${runtime}"
 unit_dropin="${pkg}/usr/lib/systemd/user/org.gnome.Shell@gdm.service.d"
 
-install -d "$root_runtime" "$unit_dropin" "${pkg}/DEBIAN" "${repo_root}/dist/linux"
+install -d "$root_runtime" "$unit_dropin" "${pkg}/DEBIAN" "$dist_dir"
 install -m644 "${repo_root}/res/gnome-greeter/capture.js" "${repo_root}/res/gnome-greeter/input.js" "$root_runtime/"
 gresource extract "$shell_library" /org/gnome/shell/ui/main.js > "$root_runtime/main.js"
 python3 - "$root_runtime/main.js" <<'PY'
@@ -71,4 +72,4 @@ Description: Experimental RustAdmin remote access for the physical GNOME greeter
  Installs an opt-in GNOME Shell greeter companion for RustAdmin.
 EOF
 
-dpkg-deb --build --root-owner-group "$pkg" "${repo_root}/dist/linux/rustadmin-greeter-video_${app_version}_${arch}.deb"
+dpkg-deb --build --root-owner-group "$pkg" "$dist_dir/rustadmin-greeter-video_${app_version}_${arch}.deb"
