@@ -901,7 +901,7 @@ class _MobileRemoteToolbarState extends State<MobileRemoteToolbar> {
         icon: Stack(
           alignment: Alignment.center,
           children: [
-            const Icon(Icons.desktop_windows_outlined, size: 27),
+            const Icon(Icons.desktop_windows_outlined, size: _iconSize),
             Padding(
               padding: const EdgeInsets.only(bottom: 3),
               child: SizedBox(

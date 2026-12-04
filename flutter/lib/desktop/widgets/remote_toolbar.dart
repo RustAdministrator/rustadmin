@@ -254,6 +254,8 @@ class _ToolbarTheme {
   static const double dividerHeight = 12.0;
 
   static const double buttonSize = 32;
+  static const double iconSize = 24;
+  static const double artworkExtent = 22;
   static const double buttonHMargin = 2;
   static const double buttonVMargin = 6;
   static const double iconRadius = 8;
@@ -1144,7 +1146,7 @@ class _QualityMonitorMenu extends StatelessWidget {
               'QM',
               style: TextStyle(
                 color: Colors.white,
-                fontSize: 10,
+                fontSize: 12,
                 fontWeight: FontWeight.w700,
                 height: 1,
               ),
@@ -3400,7 +3402,7 @@ class _SharedViewersMenu extends StatelessWidget {
           tooltip: 'Connected viewers',
           icon: SharedViewersIcon(
             count: state.viewers.length,
-            size: _ToolbarTheme.buttonSize,
+            size: _ToolbarTheme.iconSize,
             color: Colors.white,
           ),
           color: _ToolbarTheme.blueColor,
@@ -3457,7 +3459,6 @@ class _CollapseMenu extends StatelessWidget {
             vertical: state.vertical.value,
             child: const Icon(
               Icons.expand_less,
-              size: _ToolbarTheme.buttonSize,
               color: Colors.white,
             ),
           ),
@@ -3492,6 +3493,47 @@ class _CloseMenu extends StatelessWidget {
       hoverColor: _ToolbarTheme.hoverRedColor,
     );
   }
+}
+
+// Painted extents in the original 32 px SVG viewport. Several assets have
+// transparent margins, so fitting their viewports to the same size is uneven.
+const _toolbarSvgArtworkExtents = <String, double>{
+  'assets/pinned.svg': 17.8,
+  'assets/unpinned.svg': 19.6,
+  'assets/actions_mobile.svg': 23.8,
+  'assets/actions.svg': 22.0,
+  'assets/display.svg': 24.5,
+  'assets/keyboard_mouse.svg': 25.2,
+  'assets/chat.svg': 19.2,
+  'assets/message_24dp_5F6368.svg': 20.0,
+  'assets/voice_call.svg': 19.5,
+  'assets/call_wait.svg': 20.0,
+  'assets/rec.svg': 23.0,
+  'assets/close.svg': 14.8,
+};
+
+Widget _toolbarButtonArtwork(Widget? icon, String? assetName) {
+  assert(icon != null || assetName != null);
+  if (icon != null) {
+    return Center(
+      child: IconTheme.merge(
+        data: const IconThemeData(size: _ToolbarTheme.iconSize),
+        child: icon,
+      ),
+    );
+  }
+  final extent = _toolbarSvgArtworkExtents[assetName] ?? _ToolbarTheme.artworkExtent;
+  return Center(
+    child: Transform.scale(
+      scale: _ToolbarTheme.artworkExtent / extent,
+      child: SvgPicture.asset(
+        assetName!,
+        colorFilter: const ColorFilter.mode(Colors.white, BlendMode.srcIn),
+        width: _ToolbarTheme.buttonSize,
+        height: _ToolbarTheme.buttonSize,
+      ),
+    ),
+  );
 }
 
 class _IconMenuButton extends StatefulWidget {
@@ -3533,14 +3575,7 @@ class _IconMenuButtonState extends State<_IconMenuButton> {
   @override
   Widget build(BuildContext context) {
     final menuLifecycle = _ToolbarMenuLifecycleScope.maybeOf(context);
-    assert(widget.assetName != null || widget.icon != null);
-    final icon = widget.icon ??
-        SvgPicture.asset(
-          widget.assetName!,
-          colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
-          width: _ToolbarTheme.buttonSize,
-          height: _ToolbarTheme.buttonSize,
-        );
+    final icon = _toolbarButtonArtwork(widget.icon, widget.assetName);
     Widget button = Padding(
       padding: _toolbarItemMargin(
         context,
@@ -3673,14 +3708,7 @@ class _IconSubmenuButtonState extends State<_IconSubmenuButton> {
 
   @override
   Widget build(BuildContext context) {
-    assert(widget.svg != null || widget.icon != null);
-    final icon = widget.icon ??
-        SvgPicture.asset(
-          widget.svg!,
-          colorFilter: ColorFilter.mode(Colors.white, BlendMode.srcIn),
-          width: _ToolbarTheme.buttonSize,
-          height: _ToolbarTheme.buttonSize,
-        );
+    final icon = _toolbarButtonArtwork(widget.icon, widget.svg);
     final buttonChild = Tooltip(
       message: translate(widget.tooltip),
       child: Material(

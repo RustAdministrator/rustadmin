@@ -5,7 +5,13 @@ umask 022
 repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 shell_version="$(dpkg-query -W -f='${Version}' gnome-shell)"
 shell_library="$(dpkg-query -L gnome-shell | sed -n '/\/libshell-[0-9]*\.so$/p')"
-app_version="$(tr -d '\n' < "${repo_root}/rustadmin_revision.txt")"
+version="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${repo_root}/Cargo.toml" | head -n 1)"
+revision="$(tr -d '[:space:]' < "${repo_root}/rustadmin_revision.txt")"
+if [[ -z "$version" || -z "$revision" ]]; then
+    echo "Missing RustAdmin version or revision" >&2
+    exit 1
+fi
+app_version="${version}.${revision}"
 arch="$(dpkg --print-architecture)"
 pkg="$(mktemp -d)"
 trap 'rm -rf -- "$pkg"' EXIT
@@ -57,12 +63,12 @@ ExecStart=$runtime/launch
 EOF
 cat > "${pkg}/DEBIAN/control" <<EOF
 Package: rustadmin-greeter-video
-Version: 2.0.5.$app_version
+Version: $app_version
 Architecture: $arch
 Maintainer: RustAdministrator
-Depends: gnome-shell, rustadmin (>= 2.0.5.$app_version)
+Depends: gnome-shell, rustadmin (>= $app_version)
 Description: Experimental RustAdmin remote access for the physical GNOME greeter
  Installs an opt-in GNOME Shell greeter companion for RustAdmin.
 EOF
 
-dpkg-deb --build --root-owner-group "$pkg" "${repo_root}/dist/linux/rustadmin-greeter-video_2.0.5.${app_version}_${arch}.deb"
+dpkg-deb --build --root-owner-group "$pkg" "${repo_root}/dist/linux/rustadmin-greeter-video_${app_version}_${arch}.deb"

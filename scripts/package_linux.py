@@ -82,6 +82,8 @@ def write_control(path: Path, args: argparse.Namespace, arch: str) -> None:
     depends = list(DEB_DEPENDS)
     if arch == "armhf":
         depends.append("libatomic1")
+    if args.drmtap_build:
+        depends.extend(["libdrm2", "libegl1", "libgles2"])
 
     control = f"""Package: {args.package_name}
 Section: net
@@ -228,6 +230,17 @@ def build_deb(args: argparse.Namespace) -> Path:
         copy_file(res_dir / "xorg.conf", root / "etc/rustadmin/xorg.conf")
         copy_file(res_dir / "pam.d/rustadmin.debian", root / "etc/pam.d/rustadmin")
         write_copyright(root / f"usr/share/doc/{args.package_name}/copyright", args)
+        if args.drmtap_build:
+            copy_file(
+                args.drmtap_build / "build/libdrmtap.so.0",
+                root / "usr/lib/rustadmin/libdrmtap.so.0",
+                0o644,
+            )
+            copy_file(
+                args.drmtap_build / "source/LICENSE",
+                root / f"usr/share/doc/{args.package_name}/libdrmtap.LICENSE",
+                0o644,
+            )
         write_metainfo(root / f"usr/share/metainfo/{args.metainfo_id}.metainfo.xml", args)
         copy_file(
             root / f"usr/share/metainfo/{args.metainfo_id}.metainfo.xml",
@@ -262,6 +275,7 @@ def parse_args() -> argparse.Namespace:
     deb.add_argument("--bundle", type=Path, required=True)
     deb.add_argument("--output", type=Path, required=True)
     deb.add_argument("--version", required=True)
+    deb.add_argument("--drmtap-build", type=Path)
     deb.add_argument("--package-name", default="rustadmin")
     deb.add_argument("--output-name")
     deb.add_argument("--maintainer", default="rustadmin <info@rustadmin.local>")

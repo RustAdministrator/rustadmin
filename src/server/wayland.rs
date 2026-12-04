@@ -81,16 +81,36 @@ fn try_log(err: &String) {
 }
 
 struct CapDisplayInfo {
-    sources: Vec<WaylandDisplay>,
+    sources: Vec<CaptureSource>,
     displays: Vec<DisplayInfo>,
     primary: usize,
 }
 
+enum CaptureSource {
+    Portal(WaylandDisplay),
+    #[cfg(feature = "drm")]
+    Drm(scrap::drm::Output),
+}
+
 impl CapDisplayInfo {
     fn is_open(&self) -> bool {
-        self.sources
-            .first()
-            .is_some_and(|display| !display.session_closed())
+        match self.sources.first() {
+            Some(CaptureSource::Portal(display)) => !display.session_closed(),
+            #[cfg(feature = "drm")]
+            Some(CaptureSource::Drm(_)) => true,
+            None => false,
+        }
+    }
+}
+
+pub(super) fn drm_enabled() -> bool {
+    #[cfg(feature = "drm")]
+    {
+        crate::input_service::wayland_use_uinput() && crate::ipc::drm::enabled()
+    }
+    #[cfg(not(feature = "drm"))]
+    {
+        false
     }
 }
 
@@ -131,7 +151,7 @@ pub(super) async fn ensure_inited() -> ResultType<()> {
 }
 
 pub(super) fn is_inited() -> Option<Message> {
-    if is_x11() || capture_ready() || physical_session_locked() {
+    if is_x11() || drm_enabled() || capture_ready() || physical_session_locked() {
         return None;
     }
     let mut msg_out = Message::new();
@@ -171,17 +191,25 @@ pub(super) async fn check_init() -> ResultType<()> {
     if physical_session_locked() {
         bail!(crate::client::WAYLAND_DESKTOP_LOCKED);
     }
+    #[cfg(feature = "drm")]
+    if drm_enabled() {
+        tokio::task::spawn_blocking(init_displays).await??;
+        update_uinput_desktop_rect().await;
+        return Ok(());
+    }
     if crate::input_service::wayland_use_uinput() {
-        if let Some((minx, maxx, miny, maxy)) =
-            scrap::wayland::display::get_desktop_rect_for_uinput()
-        {
-            log::info!("update mouse resolution: ({}, {}), ({}, {})", minx, maxx, miny, maxy);
-            allow_err!(input_service::update_mouse_resolution(minx, maxx, miny, maxy).await);
-        } else {
-            log::warn!("Failed to get desktop rect for uinput");
-        }
+        update_uinput_desktop_rect().await;
     }
     tokio::task::spawn_blocking(init_displays).await?
+}
+
+async fn update_uinput_desktop_rect() {
+    if let Some((minx, maxx, miny, maxy)) = scrap::wayland::display::get_desktop_rect_for_uinput() {
+        log::info!("update mouse resolution: ({}, {}), ({}, {})", minx, maxx, miny, maxy);
+        allow_err!(input_service::update_mouse_resolution(minx, maxx, miny, maxy).await);
+    } else {
+        log::warn!("Failed to get desktop rect for uinput");
+    }
 }
 
 // The portal can wait for the picker while holding the cache's write lock.
@@ -191,6 +219,13 @@ fn init_displays() -> ResultType<()> {
         return Ok(());
     }
     *lock = None;
+    #[cfg(feature = "drm")]
+    if drm_enabled() {
+        let info = init_drm_displays()?;
+        super::display_service::publish_displays(&info.displays);
+        *lock = Some(info);
+        return Ok(());
+    }
     let mut all = Display::all()?;
     log::debug!("Initializing displays with fill_displays()");
     {
@@ -207,7 +242,7 @@ fn init_displays() -> ResultType<()> {
         let Display::WAYLAND(display) = display else {
             bail!("Expected a Wayland display");
         };
-        sources.push(display);
+        sources.push(CaptureSource::Portal(display));
     }
     if sources.is_empty() {
         bail!("No Wayland displays are available");
@@ -222,6 +257,60 @@ fn init_displays() -> ResultType<()> {
         primary,
     });
     Ok(())
+}
+
+#[cfg(feature = "drm")]
+fn init_drm_displays() -> ResultType<CapDisplayInfo> {
+    scrap::wayland::display::clear_wayland_displays_cache();
+    let layout = scrap::wayland::display::get_displays();
+    let mut outputs = crate::ipc::drm::outputs()?;
+    let mut info = CapDisplayInfo {
+        primary: layout.primary,
+        displays: Vec::with_capacity(layout.displays.len()),
+        sources: Vec::with_capacity(layout.displays.len()),
+    };
+    let multi = layout.displays.len() > 1;
+    for monitor in &layout.displays {
+        let index = outputs.iter().position(|output| {
+            output.name == monitor.name
+                && output.width as i32 == monitor.width
+                && output.height as i32 == monitor.height
+        });
+        let Some(index) = index else {
+            bail!("Could not match Wayland monitor {} to an active DRM output", monitor.name);
+        };
+        let output = outputs.swap_remove(index);
+        let scale = if multi {
+            monitor
+                .logical_size
+                .filter(|&(w, _)| w > 0)
+                .map_or(1.0, |(w, _)| f64::from(monitor.width) / f64::from(w))
+        } else {
+            1.0
+        };
+        info.displays.push(DisplayInfo {
+            x: monitor.x,
+            y: monitor.y,
+            width: monitor.width,
+            height: monitor.height,
+            name: monitor.name.clone(),
+            online: true,
+            cursor_embedded: is_cursor_embedded(),
+            original_resolution: super::display_service::get_original_resolution(
+                &monitor.name,
+                (f64::from(monitor.width) / scale).round() as usize,
+                (f64::from(monitor.height) / scale).round() as usize,
+            ),
+            scale,
+            ..Default::default()
+        });
+        info.sources.push(CaptureSource::Drm(output));
+    }
+    if info.sources.is_empty() {
+        bail!("No active physical Wayland displays found for DRM capture");
+    }
+    log::info!("Using DRM for {} physical Wayland display(s)", info.sources.len());
+    Ok(info)
 }
 
 pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, usize)> {
@@ -252,6 +341,9 @@ pub(super) fn try_close_portal_session() {
     use scrap::wayland::pipewire::{try_close_session_if_idle, RDP_SESSION_INFO};
     static CLOSER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
+    if drm_enabled() {
+        return;
+    }
     if RDP_SESSION_INFO.try_lock().is_ok_and(|info| info.is_none()) {
         return;
     }
@@ -288,19 +380,24 @@ pub(super) fn get_capturer_for_display(
         .as_ref()
         .and_then(|info| info.sources.get(display_idx).map(|source| (info, source)))
         .ok_or_else(|| anyhow!("Failed to get capturer display info for display {display_idx}"))?;
-    let display = Display::WAYLAND(source.clone());
-    let (origin, width, height) = (display.origin(), display.width(), display.height());
-    let capturer = Capturer::new(display)
-        .with_context(|| format!("Failed to create capturer for display {display_idx}"))?;
+    let display = &info.displays[display_idx];
+    let capturer: Box<dyn scrap::TraitCapturer> = match source {
+        CaptureSource::Portal(source) => Box::new(
+            Capturer::new(Display::WAYLAND(source.clone()))
+                .with_context(|| format!("Failed to create capturer for display {display_idx}"))?,
+        ),
+        #[cfg(feature = "drm")]
+        CaptureSource::Drm(output) => Box::new(crate::ipc::drm::Capturer::new(output)?),
+    };
     Ok(super::video_service::CapturerInfo {
-        origin,
-        width,
-        height,
+        origin: (display.x, display.y),
+        width: display.width as usize,
+        height: display.height as usize,
         ndisplay: info.sources.len(),
         current: display_idx,
         privacy_mode_id: 0,
         _capturer_privacy_mode_id: 0,
-        capturer: Box::new(capturer),
+        capturer,
     })
 }
 

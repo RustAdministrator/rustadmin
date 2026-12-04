@@ -1,6 +1,6 @@
 [package]
 name = "rustadmin"
-version = "2.0.5"
+version = "2.1.0"
 authors = ["RustAdministrator <rustadministrator@users.noreply.github.com>"]
 edition = "2021"
 build= "build.rs"
@@ -29,6 +29,7 @@ use_dasp = ["dasp"]
 flutter = ["flutter_rust_bridge"]
 default = ["use_dasp", "quic-transport"]
 hwcodec = ["scrap/hwcodec"]
+drm = ["scrap/drm", "nix/socket", "nix/uio"]
 vram = ["scrap/vram"]
 mediacodec = ["scrap/mediacodec"]
 quic-transport = ["hbb_common/quic-transport"]

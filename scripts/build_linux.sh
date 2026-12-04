@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/build_linux.sh [--clean] [--hwcodec] [--skip-cargo] [--package zip|deb|all] [--deb]
+Usage: scripts/build_linux.sh [--clean] [--hwcodec] [--drm] [--skip-cargo] [--package zip|deb|all] [--deb]
                               [--flutter-channel stable|beta] [--update-flutter]
                               [--allow-outdated-flutter]
 
@@ -44,6 +44,7 @@ USAGE
 
 clean=0
 hwcodec=0
+drm=0
 skip_cargo=0
 package_mode="zip"
 skip_bridge_gen="${RUSTADMIN_SKIP_BRIDGE_GEN:-${RUSTDESK_SKIP_BRIDGE_GEN:-0}}"
@@ -61,6 +62,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --clean) clean=1 ;;
     --hwcodec) hwcodec=1 ;;
+    --drm) drm=1 ;;
     --skip-cargo) skip_cargo=1 ;;
     --deb) package_mode="deb" ;;
     --update-flutter) update_flutter=1 ;;
@@ -92,6 +94,12 @@ done
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 flutter_dir="$repo_root/flutter"
+drmtap_dir="$repo_root/.local/drmtap"
+
+if [[ "$drm" -eq 1 && "$package_mode" == zip ]]; then
+  echo "--drm requires an installed system service. Use --deb or --package all." >&2
+  exit 2
+fi
 
 resolve_flutter_root() {
   local configured_root="${RUSTADMIN_FLUTTER_ROOT:-${RUSTDESK_FLUTTER_ROOT:-}}"
@@ -475,11 +483,15 @@ package_release_deb() {
     exit 1
   fi
 
+  local -a drm_args=()
+  if [[ "$drm" -eq 1 ]]; then
+    drm_args=(--drmtap-build "$drmtap_dir")
+  fi
   "${python_cmd[@]}" "$repo_root/scripts/package_linux.py" deb \
     --repo-root "$repo_root" \
     --bundle "$bundle_dir" \
     --output "$dist_dir" \
-    --version "$deb_version"
+    --version "$deb_version" "${drm_args[@]}"
 }
 
 read_version_info
@@ -499,6 +511,10 @@ generate_bridge_files
 features="flutter linux-pkg-config"
 if [[ "$hwcodec" -eq 1 ]]; then
   features="$features hwcodec"
+fi
+if [[ "$drm" -eq 1 ]]; then
+  bash "$repo_root/scripts/build_drmtap.sh" "$drmtap_dir"
+  features="$features drm"
 fi
 rust_host="$(rustc -vV | sed -n 's/^host: //p')"
 python3 "$repo_root/scripts/platform_profiles.py" check \
