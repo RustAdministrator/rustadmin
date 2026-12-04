@@ -48,7 +48,9 @@ Run `sudo systemctl restart rustadmin.service`, then reconnect to the logged-in 
 
 To return to portal capture, remove the environment entry and restart the RustAdmin service. DRM capture in this release is scoped to the active, unlocked Wayland user session on seat0. The GNOME greeter uses its existing companion. Rotated outputs and DRM-specific cursor handling are outside this port.
 
-On the AMD host, a render-only test imported and composed two buffers allocated by the AMDGPU driver and verified the resulting pixels. The upstream layer test's EGL imports of synthetic `udmabuf` buffers fail on this host with `EGL_BAD_ALLOC`. The privileged capture example skipped scanout without `CAP_SYS_ADMIN`, so the remaining check is a live viewer connection through the installed service.
+On the AMD host, a render-only test imported and composed two buffers allocated by the AMDGPU driver and verified the resulting pixels. The upstream layer test's EGL imports of synthetic `udmabuf` buffers fail on this host with `EGL_BAD_ALLOC`.
+
+On 2026-12-04, the installed 2.1.0.297 service captured the physical DP-1 output on Plasma Wayland at 2560×1600. The host log recorded continuous DRM capture and delivery to a connected viewer at its 10 fps target, with zero invalid captures and zero frame wait timeouts in the checked intervals. Viewer-side rendering and input still need confirmation.
 
 ## Physical Wayland login screen on GNOME 50
 
