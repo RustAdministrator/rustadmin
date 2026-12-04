@@ -1781,6 +1781,9 @@ class FfiModel with ChangeNotifier {
     }
 
     if (waitForFirstImage.isFalse) return;
+    // A reconnect can report the wait again before the first frame arrives.
+    clearWaitingForImage(dialogManager, sessionId);
+    waitForImageTimer?.cancel();
     dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
           title: null,
