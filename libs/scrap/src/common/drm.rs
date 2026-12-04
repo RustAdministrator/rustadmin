@@ -1,7 +1,7 @@
 //! The packet subset of RustDesk's libdrmtap bridge. Export runs in the system
 //! service and pixel conversion runs in the user session.
 use super::Pixfmt;
-use hbb_common::{libloading::Library, log, ResultType};
+use hbb_common::{libc, libloading::Library, log, ResultType};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{c_char, c_int, c_void, CString},
@@ -255,7 +255,12 @@ impl Exporter {
         let mut raw: RawPacket = unsafe { std::mem::zeroed() };
         let result = unsafe { (self.0.lib.grab_packet)(self.0.ptr.as_ptr(), &mut raw) };
         if result < 0 {
-            return Err(io::Error::from_raw_os_error(-result));
+            if result == -libc::E2BIG {
+                // More planes are lit than the packet can carry and none covers
+                // the output. Keep the previous image until scanout changes.
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            return Err(frame_error(-result));
         }
         let packet = Packet {
             raw,
@@ -324,7 +329,7 @@ impl Converter {
             )
         };
         if result < 0 {
-            return Err(io::Error::from_raw_os_error(-result));
+            return Err(frame_error(-result));
         }
         let stride = frame.stride as usize;
         let len = stride
@@ -349,6 +354,28 @@ impl Converter {
     }
 }
 
+fn frame_error(errno: c_int) -> io::Error {
+    match errno {
+        libc::EAGAIN | libc::EBUSY | libc::EINTR => io::ErrorKind::WouldBlock.into(),
+        _ => io::Error::from_raw_os_error(errno),
+    }
+}
+
 fn valid_size(width: u32, height: u32) -> bool {
     (1..=MAX_DIMENSION).contains(&width) && (1..=MAX_DIMENSION).contains(&height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_frame_errors_keep_capture_open() {
+        for errno in [libc::EAGAIN, libc::EBUSY, libc::EINTR] {
+            assert_eq!(frame_error(errno).kind(), io::ErrorKind::WouldBlock);
+        }
+        for errno in [libc::EINVAL, libc::ENODEV, libc::EACCES] {
+            assert_eq!(frame_error(errno).raw_os_error(), Some(errno));
+        }
+    }
 }
