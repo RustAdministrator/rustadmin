@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common/widgets/traffic_stats.dart';
 import 'dart:async';
 import 'package:flutter_hbb/common/widgets/codec_settings.dart';
 import 'package:flutter_hbb/common/widgets/connection_focus_checkbox.dart';
@@ -1963,6 +1964,10 @@ class _NetworkState extends State<_Network> with AutomaticKeepAliveClientMixin {
           network(context),
         ]),
       ),
+      // Not behind the lock: the statistics are this user's own.
+      _Card(title: 'Traffic statistics', children: [
+        const TrafficStatsView(),
+      ]),
     ]).marginOnly(bottom: _kListViewBottomMargin);
   }
 

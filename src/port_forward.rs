@@ -73,8 +73,12 @@ pub async fn listen(
                 match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp).await {
                     Ok(Some(stream)) => {
                         let interface = interface.clone();
+                        let traffic = crate::traffic_stats::SessionTraffic::new(
+                            id.clone(),
+                            ConnType::PORT_FORWARD,
+                        );
                         tokio::spawn(async move {
-                            if let Err(err) = run_forward(forward, stream).await {
+                            if let Err(err) = run_forward(forward, stream, traffic).await {
                                 interface.msgbox("error", "Error", &err.to_string(), "");
                             }
                             log::info!("connection from {:?} closed", addr);
@@ -199,12 +203,21 @@ async fn connect_and_login(
     Ok(Some(stream))
 }
 
-async fn run_forward(forward: Framed<TcpStream, BytesCodec>, stream: Stream) -> ResultType<()> {
+async fn run_forward(
+    forward: Framed<TcpStream, BytesCodec>,
+    stream: Stream,
+    mut traffic: crate::traffic_stats::SessionTraffic,
+) -> ResultType<()> {
     log::info!("new port forwarding connection started");
     let mut forward = forward;
     let mut stream = stream;
+    // Traffic statistics: the forwarded connection is sampled like a session.
+    let mut traffic_timer = tokio::time::interval(std::time::Duration::from_secs(1));
     loop {
         tokio::select! {
+            _ = traffic_timer.tick() => {
+                traffic.sample(stream.traffic());
+            },
             res = forward.next() => {
                 if let Some(Ok(bytes)) = res {
                     // A chunk that was not sent is a hole in the tunneled stream: end it.
@@ -228,5 +241,6 @@ async fn run_forward(forward: Framed<TcpStream, BytesCodec>, stream: Stream) -> 
             },
         }
     }
+    traffic.finish(stream.traffic());
     Ok(())
 }

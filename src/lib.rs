@@ -65,6 +65,7 @@ mod version;
 #[cfg(any(target_os = "android", test))]
 mod build_identity;
 pub use version::*;
+mod traffic_stats;
 mod video_profile;
 mod resource_policy;
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]

@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common/widgets/traffic_stats.dart';
 import 'dart:async';
 import 'package:flutter_hbb/common/widgets/codec_settings.dart';
 import 'package:flutter_hbb/common/widgets/clipboard_diagnostics_panel.dart';
@@ -1613,6 +1614,17 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             group(translate('Network'), [
               ...networkTiles,
               ...shareNetworkTiles,
+              SettingsTile(
+                key: const ValueKey('mobile-settings-tile-network-traffic-stats'),
+                title: Text(translate('Traffic statistics')),
+                leading: const Icon(Icons.data_usage),
+                onPressed: (context) => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => const TrafficStatsPage(),
+                  ),
+                ),
+              ),
             ]),
           ]),
           _MobileSettingsCategory.about: [

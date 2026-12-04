@@ -41,7 +41,7 @@ pub struct KcpStream {
 impl KcpStream {
     fn create_framed(stream: stream::KcpStream, local_addr: Option<SocketAddr>) -> Stream {
         Stream::Tcp(FramedStream::from_dyn(
-            DynTcpStream(Box::new(stream)),
+            DynTcpStream::new(stream),
             local_addr.unwrap_or(config::Config::get_any_listen_addr(true)),
         ))
     }

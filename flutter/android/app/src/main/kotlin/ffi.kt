@@ -29,6 +29,8 @@ object FFI {
     external fun onClipboardUpdate(clips: ByteBuffer)
     external fun isServiceClipboardEnabled(): Boolean
     external fun isOutgoingSessionActive(sessionId: String): Boolean
+    /** The network for the traffic statistics: 1 Wi-Fi or Ethernet, 2 mobile data, 3 other. */
+    external fun setNetworkKind(kind: Int)
     external fun closeOutgoingSession(sessionId: String): Boolean
     external fun logDiagnostic(level: String, message: String)
     external fun getNativeBuildInfo(): String

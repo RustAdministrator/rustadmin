@@ -1010,6 +1010,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 };
                 peer =
                     peer.into_duplex_with_context(CLIENT_ASYNC_OUTBOX_CAPACITY, diagnostic_context);
+                // Traffic statistics of this peer: sampled each second, written at the end.
+                let mut traffic = crate::traffic_stats::SessionTraffic::new(peer_id, conn_type);
                 if conn_type == ConnType::DEFAULT_CONN || conn_type == ConnType::VIEW_CAMERA {
                     self.handler
                         .set_fingerprint(crate::common::pk_to_fingerprint(pk.unwrap_or_default()));
@@ -1143,6 +1145,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            traffic.sample(peer.traffic());
                             self.sync_resource_policy_to_peer(&mut peer).await;
                             self.sync_display_intent_to_peer(&mut peer).await;
                             if !self.handler.video_suspended() {
@@ -1544,6 +1547,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
+                traffic.finish(peer.traffic());
                 self.handler.ui_handler.end_connection_runtime(round);
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
                 // Stop client audio server.

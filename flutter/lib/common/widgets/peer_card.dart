@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common/widgets/traffic_stats.dart';
 import 'dart:convert';
 
 import 'package:flutter_hbb/common/codec_preferences.dart';
@@ -829,6 +830,19 @@ abstract class BasePeerCard extends StatelessWidget {
   }
 
   @protected
+  MenuEntryBase<String> _trafficStatsAction(String id) {
+    return MenuEntryButton<String>(
+      childBuilder: (TextStyle? style) => Text(
+        translate('Traffic statistics'),
+        style: style,
+      ),
+      proc: () => showPeerTrafficDialog(id),
+      padding: menuPadding,
+      dismissOnClicked: true,
+    );
+  }
+
+  @protected
   MenuEntryBase<String> _resetPairedTrustAction(String id) {
     return MenuEntryButton<String>(
       childBuilder: (TextStyle? style) => Row(
@@ -1123,6 +1137,7 @@ class RecentPeerCard extends BasePeerCard {
     }
 
     if (!isWeb) {
+      menuItems.add(_trafficStatsAction(peer.id));
       menuItems.add(_resetPairedTrustAction(peer.id));
     }
     menuItems.add(MenuEntryDivider());
@@ -1187,6 +1202,7 @@ class FavoritePeerCard extends BasePeerCard {
     }
 
     if (!isWeb) {
+      menuItems.add(_trafficStatsAction(peer.id));
       menuItems.add(_resetPairedTrustAction(peer.id));
     }
     menuItems.add(MenuEntryDivider());
@@ -1250,6 +1266,7 @@ class DiscoveredPeerCard extends BasePeerCard {
     }
 
     if (!isWeb) {
+      menuItems.add(_trafficStatsAction(peer.id));
       menuItems.add(_resetPairedTrustAction(peer.id));
     }
     menuItems.add(MenuEntryDivider());
@@ -1323,6 +1340,7 @@ class AddressBookPeerCard extends BasePeerCard {
     }
     menuItems.add(_existIn());
     if (!isWeb) {
+      menuItems.add(_trafficStatsAction(peer.id));
       menuItems.add(_resetPairedTrustAction(peer.id));
     }
     if (gFFI.abModel.current.canWrite()) {
@@ -1468,6 +1486,7 @@ class MyGroupPeerCard extends BasePeerCard {
     }
     menuItems.add(_connectionPropertiesAction(peer.id));
     if (!isWeb) {
+      menuItems.add(_trafficStatsAction(peer.id));
       menuItems.add(_resetPairedTrustAction(peer.id));
     }
     return menuItems;
