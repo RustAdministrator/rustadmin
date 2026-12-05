@@ -126,6 +126,37 @@ void main() {
     removeSharedStates(peerId);
   });
 
+  testWidgets(
+    'an established desktop connection retries while the host switches sessions',
+    (tester) async {
+      final model = ffi.ffiModel;
+      const failure = 'Failed to connect to the host: Connection refused';
+
+      expect(
+        model.shouldAutoRetryOnOffline('error', 'Connection Error', failure),
+        isFalse,
+      );
+      model.pi.isSet.value = true;
+      expect(
+        model.shouldAutoRetryOnOffline('error', 'Connection Error', failure),
+        isTrue,
+      );
+      expect(
+        model.shouldAutoRetryOnOffline(
+          'error',
+          'Connection Error',
+          'Closed manually by the peer',
+        ),
+        isFalse,
+      );
+      expect(
+        model.shouldAutoRetryOnOffline('error', 'Login Error', 'Wrong Password'),
+        isFalse,
+      );
+    },
+    variant: TargetPlatformVariant.desktop(),
+  );
+
   test(
     'routes authoritative display status without changing readiness',
     () async {

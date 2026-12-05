@@ -72,7 +72,7 @@ class SessionReconnectController {
     return false;
   }
 
-  /// How long a phone keeps trying to reach a host whose session it has lost.
+  /// How long the viewer keeps trying to reach a host after losing a session.
   static const lostSessionRetryWindow = Duration(seconds: 60);
 
   /// Whether [text] is the error of an attempt that did not reach the host at all: no

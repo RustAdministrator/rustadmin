@@ -1605,8 +1605,7 @@ class FfiModel with ChangeNotifier {
     );
   }
 
-  /// Auto-retry check for "Remote desktop is offline" error.
-  /// returns true to auto-retry, false otherwise.
+  /// Allow bounded retries when a previously connected host is unreachable.
   bool shouldAutoRetryOnOffline(
     String type,
     String title,
@@ -1620,12 +1619,10 @@ class FfiModel with ChangeNotifier {
     if (text == 'Remote desktop is offline') {
       return reconnectController.shouldRetryOffline();
     }
-    // A phone that has lost its session has usually lost its network, and for longer
-    // than the second before the first reconnect: that attempt ends in "Failed to
-    // connect", which is not retried, and the session stayed lost although the network
-    // was back a little later. Keep trying for a while. Only after a session that had
-    // worked (the peer is known): a first connection that fails is reported at once.
-    if (isMobile && SessionReconnectController.isConnectFailure(text)) {
+    // A host can briefly stop listening while switching from the desktop
+    // server to the login screen. Mobile network changes cause the same error.
+    if ((isDesktop || isMobile) &&
+        SessionReconnectController.isConnectFailure(text)) {
       final retry = reconnectController.shouldRetryOffline(
         window: SessionReconnectController.lostSessionRetryWindow,
       );
