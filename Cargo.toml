@@ -200,7 +200,7 @@ dbus-crossroads = "0.5"
 pam = "=0.8.0"
 x11-clipboard = {git="https://github.com/clslaid/x11-clipboard", branch = "feat/store-batch", optional = true}
 x11rb =  {version = "0.12", features = ["all-extensions"], optional = true}
-x11rb_clipboard = { package = "x11rb", version = "0.13" }
+x11rb_clipboard = { package = "x11rb", version = "0.13", features = ["dpms"] }
 wayland-client = "0.31.4"
 wayland-protocols = { version = "0.32.2", default-features = false, features = ["unstable", "client"] }
 wayland-protocols-wlr = { version = "0.3.2", default-features = false, features = ["client"] }

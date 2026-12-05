@@ -261,9 +261,10 @@ fn init_displays() -> ResultType<()> {
 
 #[cfg(feature = "drm")]
 fn init_drm_displays() -> ResultType<CapDisplayInfo> {
+    let mut outputs = crate::ipc::drm::outputs()?;
+    // A display wake can change the compositor's output list as well as DRM.
     scrap::wayland::display::clear_wayland_displays_cache();
     let layout = scrap::wayland::display::get_displays();
-    let mut outputs = crate::ipc::drm::outputs()?;
     let mut info = CapDisplayInfo {
         primary: layout.primary,
         displays: Vec::with_capacity(layout.displays.len()),

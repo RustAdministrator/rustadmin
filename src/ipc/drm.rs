@@ -19,8 +19,8 @@ use std::{
         fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
         unix::net::UnixStream,
     },
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 const POSTFIX: &str = "_drm";
@@ -29,6 +29,8 @@ const SESSION: &str = "org.freedesktop.login1.Session";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_METADATA_BYTES: usize = 64 * 1024;
 const NEXT_FRAME: u8 = 1;
+const DISPLAY_WAKE_COOLDOWN: Duration = Duration::from_secs(20);
+const DISPLAY_WAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Administrator opt-in, inherited from the system service by its desktop child.
 pub(crate) const ALLOW_CAPTURE_ENV: &str = "RUSTADMIN_ALLOW_DRM_CAPTURE";
@@ -94,12 +96,14 @@ pub(crate) async fn serve() -> ResultType<()> {
     }
     let mut incoming = new_listener(POSTFIX).await?;
     let slots = Arc::new(tokio::sync::Semaphore::new(8));
+    let last_wake = Arc::new(Mutex::new(None));
     while let Some(stream) = incoming.next().await {
         let stream = Connection::new(stream?);
         if let Ok(slot) = slots.clone().try_acquire_owned() {
+            let last_wake = last_wake.clone();
             tokio::task::spawn_blocking(move || {
                 let _slot = slot;
-                if let Err(error) = serve_peer(stream) {
+                if let Err(error) = serve_peer(stream, &last_wake) {
                     log::debug!("DRM capture connection closed: {error}");
                 }
             });
@@ -108,7 +112,7 @@ pub(crate) async fn serve() -> ResultType<()> {
     Ok(())
 }
 
-fn serve_peer(stream: Connection) -> ResultType<()> {
+fn serve_peer(stream: Connection, last_wake: &Mutex<Option<Instant>>) -> ResultType<()> {
     if !authorize_service_scoped_ipc_connection(&stream, POSTFIX) {
         bail!("Unauthorized DRM capture peer");
     }
@@ -126,7 +130,10 @@ fn serve_peer(stream: Connection) -> ResultType<()> {
 
     let request: Request = read_message(&mut stream)?;
     let seat = Seat::new(uid)?;
-    let reply = scrap::drm::outputs();
+    let reply = match &request {
+        Request::List => outputs_for_capture(&seat, last_wake),
+        Request::Open(_) => scrap::drm::outputs(),
+    };
     let outputs = match reply {
         Ok(outputs) => outputs,
         Err(error) => {
@@ -172,6 +179,131 @@ fn serve_peer(stream: Connection) -> ResultType<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DrmConnector {
+    card: String,
+    name: String,
+}
+
+impl DrmConnector {
+    fn is_active(&self, outputs: &[Output]) -> bool {
+        outputs.iter().any(|output| {
+            output.id.card.rsplit('/').next() == Some(self.card.as_str())
+                && output.name == self.name
+        })
+    }
+}
+
+fn sleeping_connectors(drm_dir: &std::path::Path) -> Vec<DrmConnector> {
+    use std::fs;
+
+    let Ok(entries) = fs::read_dir(drm_dir) else {
+        return Vec::new();
+    };
+    let mut connectors = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(filename) = entry.file_name().into_string() else {
+            continue;
+        };
+        let Some((card, name)) = filename.split_once('-') else {
+            continue;
+        };
+        let Some(index) = card.strip_prefix("card") else {
+            continue;
+        };
+        if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+            continue;
+        }
+        let path = entry.path();
+        if fs::read_to_string(path.join("status")).is_ok_and(|status| status.trim() == "connected")
+            && fs::read_to_string(path.join("dpms"))
+                .is_ok_and(|mode| matches!(mode.trim(), "Off" | "Suspend" | "Standby"))
+        {
+            connectors.push(DrmConnector {
+                card: card.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+    }
+    connectors
+}
+
+fn outputs_for_capture(seat: &Seat, last_wake: &Mutex<Option<Instant>>) -> ResultType<Vec<Output>> {
+    let mut outputs = scrap::drm::outputs()?;
+    // libdrmtap only lists scanouts. A connector can still be physically present
+    // when the compositor has powered it down and released its CRTC.
+    let mut sleeping = sleeping_connectors(std::path::Path::new("/sys/class/drm"));
+    sleeping.retain(|connector| !connector.is_active(&outputs));
+    if sleeping.is_empty() {
+        return Ok(outputs);
+    }
+
+    // The list request is made during capture setup. Serialize wakes so another
+    // viewer sees the settled topology without firing another pointer move.
+    let mut last_wake = last_wake.lock().unwrap_or_else(|error| error.into_inner());
+    if last_wake.is_some_and(|attempt| attempt.elapsed() < DISPLAY_WAKE_COOLDOWN) {
+        return scrap::drm::outputs();
+    }
+    *last_wake = Some(Instant::now());
+    seat.check()?;
+    if let Err(error) = wake_displays(seat) {
+        seat.check()?;
+        log::warn!("Could not wake Wayland displays for capture: {error}");
+        return Ok(outputs);
+    }
+    log::info!(
+        "Waking {} sleeping DRM connector(s) for capture",
+        sleeping.len()
+    );
+
+    let deadline = Instant::now() + DISPLAY_WAKE_TIMEOUT;
+    loop {
+        seat.check()?;
+        outputs = scrap::drm::outputs()?;
+        if sleeping
+            .iter()
+            .all(|connector| connector.is_active(&outputs))
+        {
+            log::info!("DRM scanout resumed after display wake");
+            break;
+        }
+        if Instant::now() >= deadline {
+            log::warn!("Timed out waiting for DRM scanout after display wake");
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(outputs)
+}
+
+fn wake_displays(seat: &Seat) -> ResultType<()> {
+    use evdev::{
+        uinput::VirtualDeviceBuilder, AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
+    };
+
+    // Use the upstream RustDesk wake gesture. Libinput recognizes a mouse when
+    // it advertises both axes and a button. Only motion events are emitted.
+    let mut axes = AttributeSet::<RelativeAxisType>::new();
+    axes.insert(RelativeAxisType::REL_X);
+    axes.insert(RelativeAxisType::REL_Y);
+    let mut buttons = AttributeSet::<Key>::new();
+    buttons.insert(Key::BTN_LEFT);
+    let mut pointer = VirtualDeviceBuilder::new()?
+        .name("RustAdmin display wake")
+        .with_relative_axes(&axes)?
+        .with_keys(&buttons)?
+        .build()?;
+    // Give udev and the compositor time to attach to the temporary pointer.
+    std::thread::sleep(Duration::from_millis(400));
+    seat.check()?;
+    let move_x = |delta| InputEvent::new(EventType::RELATIVE, RelativeAxisType::REL_X.0, delta);
+    pointer.emit(&[move_x(-1)])?;
+    std::thread::sleep(Duration::from_millis(120));
+    seat.check()?;
+    pointer.emit(&[move_x(1)])?;
     Ok(())
 }
 
@@ -331,6 +463,53 @@ impl scrap::TraitCapturer for Capturer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_wake_targets_connected_sleeping_connectors_on_the_same_card() {
+        struct Fixture(std::path::PathBuf);
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("rustadmin-drm-wake-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let fixture = Fixture(root);
+        for (name, status, mode) in [
+            ("card1-DP-1", "connected\n", "Off\n"),
+            ("card2-DP-1", "connected\n", "On\n"),
+            ("card1-HDMI-A-1", "disconnected\n", "Off\n"),
+        ] {
+            let connector = fixture.0.join(name);
+            std::fs::create_dir(&connector).unwrap();
+            std::fs::write(connector.join("status"), status).unwrap();
+            std::fs::write(connector.join("dpms"), mode).unwrap();
+        }
+        let sleeping = sleeping_connectors(&fixture.0);
+        assert_eq!(
+            sleeping,
+            [DrmConnector {
+                card: "card1".to_owned(),
+                name: "DP-1".to_owned(),
+            }]
+        );
+        let mut output = Output {
+            id: OutputId {
+                card: "/dev/dri/card2".to_owned(),
+                connector: 25,
+                crtc: 35,
+            },
+            name: "DP-1".to_owned(),
+            render_node: "/dev/dri/renderD128".to_owned(),
+            width: 1920,
+            height: 1080,
+        };
+        assert!(!sleeping[0].is_active(std::slice::from_ref(&output)));
+        output.id.card = "/dev/dri/card1".to_owned();
+        assert!(sleeping[0].is_active(&[output]));
+    }
 
     #[test]
     fn packet_transfers_owned_cloexec_descriptors_and_keeps_stream_alignment() {

@@ -2484,6 +2484,19 @@ mod desktop {
     }
 }
 
+pub(crate) fn wake_x11_display() -> ResultType<()> {
+    use x11rb_clipboard::protocol::dpms::{ConnectionExt, DPMSMode};
+
+    // The host server already has DISPLAY and XAUTHORITY for its X session.
+    let (connection, _) = x11rb_clipboard::connect(None)?;
+    let info = connection.dpms_info()?.reply()?;
+    if info.state && info.power_level != DPMSMode::ON {
+        connection.dpms_force_level(DPMSMode::ON)?.check()?;
+        log::info!("Woke X11 display for capture");
+    }
+    Ok(())
+}
+
 pub struct WakeLock(Option<keepawake::KeepAwake>);
 
 impl WakeLock {

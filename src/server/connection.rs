@@ -4864,7 +4864,7 @@ impl Connection {
                     crate::platform::windows::log_lock_screen_state("connection-login");
                     super::display_service::log_windows_displays("connection-login");
                 }
-                try_activate_screen();
+                try_activate_screen().await;
                 let displays = super::display_service::update_get_sync_displays_on_login();
                 match screen_prompt {
                     #[cfg(target_os = "linux")]
@@ -10126,13 +10126,22 @@ async fn start_ipc(
 }
 
 // in case screen is sleep and blank, here to activate it
-fn try_activate_screen() {
+async fn try_activate_screen() {
     #[cfg(windows)]
     std::thread::spawn(|| {
         mouse_move_relative(-6, -6);
         std::thread::sleep(std::time::Duration::from_millis(30));
         mouse_move_relative(6, 6);
     });
+    #[cfg(target_os = "linux")]
+    if crate::platform::linux::is_x11() {
+        let result = tokio::task::spawn_blocking(crate::platform::linux::wake_x11_display).await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => log::debug!("Could not wake the X11 display: {error}"),
+            Err(error) => log::debug!("X11 display wake task failed: {error}"),
+        }
+    }
 }
 
 pub enum AlarmAuditType {
