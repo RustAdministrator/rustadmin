@@ -136,9 +136,19 @@ void main() {
         model.shouldAutoRetryOnOffline('error', 'Connection Error', failure),
         isFalse,
       );
+      const quicTimeout =
+          'QUIC connection to 192.0.2.10:48100 failed: QUIC connect timed out';
+      expect(
+        model.shouldAutoRetryOnOffline('error', 'Connection Error', quicTimeout),
+        isFalse,
+      );
       model.pi.isSet.value = true;
       expect(
         model.shouldAutoRetryOnOffline('error', 'Connection Error', failure),
+        isTrue,
+      );
+      expect(
+        model.shouldAutoRetryOnOffline('error', 'Connection Error', quicTimeout),
         isTrue,
       );
       expect(

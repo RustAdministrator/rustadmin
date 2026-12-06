@@ -78,7 +78,9 @@ class SessionReconnectController {
   /// Whether [text] is the error of an attempt that did not reach the host at all: no
   /// route, no answer. The host itself said nothing, so trying again can help.
   static bool isConnectFailure(String text) =>
-      text.startsWith('Failed to connect');
+      text.startsWith('Failed to connect') ||
+      (text.startsWith('QUIC connection to ') &&
+          text.endsWith(' failed: QUIC connect timed out'));
 
   /// Whether to try again although the host cannot be reached: for [window] after the
   /// first such answer since the session last worked.

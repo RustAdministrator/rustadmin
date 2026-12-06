@@ -48,9 +48,12 @@ AV1 if the dimensions differ, with the same DRM capture and display geometry.
 On revision 311, the viewer reconnected automatically after Ubuntu logout
 and needed a manual reconnect after Plasma logout. In the Plasma log, about
 130 ms elapsed between closing RustAdmin's connection manager and the desktop
-server losing XWayland. Revision 312 uses the Wayland session identified at
-login when sending the existing retryable close notice. Check that the same
-viewer window reconnects to GDM after logging out from Plasma.
+server losing XWayland. The Windows log confirms that the viewer received the
+close notice and retried one second later. That attempt hit a QUIC connect
+timeout during the server switch and the viewer stopped retrying. Revision 313
+handles that timeout in the existing bounded retry window for established
+viewer sessions. Update the viewer, then check that the same window reconnects
+to GDM after logging out from Plasma.
 
 ## PNG companion trial history
 

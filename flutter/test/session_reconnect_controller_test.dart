@@ -260,11 +260,18 @@ void main() {
           'Failed to connect to 10.0.77.3:21118: Please try later'),
       isTrue,
     );
+    expect(
+      SessionReconnectController.isConnectFailure(
+          'QUIC connection to 192.0.2.10:48100 failed: QUIC connect timed out'),
+      isTrue,
+    );
     // What the host itself answered is not retried here.
     for (final text in [
       'Wrong Password',
       'Closed manually by the peer',
       'The connection manager failed to start on the remote computer',
+      'QUIC connection to 192.0.2.10:48100 failed: QUIC peer certificate pin mismatch',
+      'QUIC application authentication timed out',
       'Remote desktop is offline',
       '',
     ]) {
