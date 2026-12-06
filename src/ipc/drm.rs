@@ -18,7 +18,8 @@ use std::{
     io::{self, IoSlice, IoSliceMut, Read, Write},
     os::{
         fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
-        unix::net::UnixStream,
+        linux::net::SocketAddrExt,
+        unix::net::{SocketAddr, UnixStream},
     },
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -34,6 +35,7 @@ const MAX_METADATA_BYTES: usize = 64 * 1024;
 const NEXT_FRAME: u8 = 1;
 const DISPLAY_WAKE_COOLDOWN: Duration = Duration::from_secs(20);
 const DISPLAY_WAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const GREETER_WAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Administrator opt-in, inherited from the system service by its desktop child.
 pub(crate) const ALLOW_CAPTURE_ENV: &str = "RUSTADMIN_ALLOW_DRM_CAPTURE";
@@ -193,10 +195,12 @@ fn serve_peer(stream: Connection, last_wake: &Mutex<Option<Instant>>) -> ResultT
             return Err(error);
         }
     };
-    let reply = if output_id.is_some() {
+    // Opening or reopening a greeter can race with GDM powering the output down
+    // after discovery. Give its video stream the same wake path as its probe.
+    let reply = if output_id.is_some() && greeter.is_none() {
         scrap::drm::outputs()
     } else {
-        outputs_for_capture(&seat, last_wake)
+        outputs_for_capture(&seat, greeter.as_ref(), last_wake)
     }
     .and_then(|outputs| match greeter {
         Some(_) => physical_greeter_outputs(outputs),
@@ -333,7 +337,11 @@ fn sleeping_connectors(drm_dir: &std::path::Path) -> Vec<DrmConnector> {
     connectors
 }
 
-fn outputs_for_capture(seat: &Seat, last_wake: &Mutex<Option<Instant>>) -> ResultType<Vec<Output>> {
+fn outputs_for_capture(
+    seat: &Seat,
+    greeter: Option<&PhysicalGreeterSession>,
+    last_wake: &Mutex<Option<Instant>>,
+) -> ResultType<Vec<Output>> {
     let mut outputs = scrap::drm::outputs()?;
     // libdrmtap only lists scanouts. A connector can still be physically present
     // when the compositor has powered it down and released its CRTC.
@@ -343,15 +351,15 @@ fn outputs_for_capture(seat: &Seat, last_wake: &Mutex<Option<Instant>>) -> Resul
         return Ok(outputs);
     }
 
-    // The list request is made during capture setup. Serialize wakes so another
-    // viewer sees the settled topology without firing another pointer move.
+    // Serialize wakes so another viewer sees the settled topology without
+    // generating a second wake request.
     let mut last_wake = last_wake.lock().unwrap_or_else(|error| error.into_inner());
     if last_wake.is_some_and(|attempt| attempt.elapsed() < DISPLAY_WAKE_COOLDOWN) {
         return scrap::drm::outputs();
     }
     *last_wake = Some(Instant::now());
     seat.check()?;
-    if let Err(error) = wake_displays(seat) {
+    if let Err(error) = wake_displays(seat, greeter) {
         seat.check()?;
         log::warn!("Could not wake Wayland displays for capture: {error}");
         return Ok(outputs);
@@ -381,10 +389,39 @@ fn outputs_for_capture(seat: &Seat, last_wake: &Mutex<Option<Instant>>) -> Resul
     Ok(outputs)
 }
 
-fn wake_displays(seat: &Seat) -> ResultType<()> {
+fn wake_greeter(uid: u32) -> ResultType<()> {
+    let address = SocketAddr::from_abstract_name(format!("rustadmin-greeter-wake-{uid}"))?;
+    let mut stream = UnixStream::connect_addr(&address)?;
+    if peer_uid_from_fd(stream.as_raw_fd()) != Some(uid) {
+        bail!("Unexpected GDM display wake peer");
+    }
+    stream.set_read_timeout(Some(GREETER_WAKE_TIMEOUT))?;
+    let mut ack = [0];
+    stream.read_exact(&mut ack)?;
+    if ack != [1] {
+        bail!("GDM did not confirm the display wake");
+    }
+    Ok(())
+}
+
+fn wake_displays(seat: &Seat, greeter: Option<&PhysicalGreeterSession>) -> ResultType<()> {
     use evdev::{
         uinput::VirtualDeviceBuilder, AttributeSet, EventType, InputEvent, Key, RelativeAxisType,
     };
+
+    if let Some(greeter) = greeter {
+        match wake_greeter(greeter.uid) {
+            Ok(()) => {
+                seat.check()?;
+                log::info!("GDM companion confirmed display wake");
+                return Ok(());
+            }
+            Err(error) => {
+                seat.check()?;
+                log::debug!("GDM companion wake unavailable, trying uinput: {error}");
+            }
+        }
+    }
 
     // Use the upstream RustDesk wake gesture. Libinput recognizes a mouse when
     // it advertises both axes and a button. Only motion events are emitted.
@@ -436,8 +473,13 @@ fn request<T: DeserializeOwned>(request: Request) -> ResultType<(UnixStream, T)>
     if peer_uid_from_fd(stream.as_raw_fd()) != Some(0) {
         bail!("DRM capture endpoint is not owned by the system service");
     }
-    // Opening DRM devices may take longer than receiving a normal frame.
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // Greeter discovery and reopening can wait for GDM and for the CRTC to resume.
+    let timeout = if matches!(request, Request::Greeter { .. }) {
+        GREETER_WAKE_TIMEOUT + DISPLAY_WAKE_TIMEOUT + TIMEOUT
+    } else {
+        Duration::from_secs(5)
+    };
+    stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     write_message(&mut stream, &request)?;
     let response: Result<T, String> = read_message(&mut stream)?;

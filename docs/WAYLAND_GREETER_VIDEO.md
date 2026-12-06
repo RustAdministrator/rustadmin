@@ -17,7 +17,13 @@ active physical output at the greeter so the video and the input companion
 refer to the same monitor. Builds with DRM capture disabled can still use the
 PNG companion for video.
 
+Revision 309 wakes a sleeping output both when discovering it and when opening
+or reopening its DRM capture stream. The GDM companion handles the wake in the
+active greeter and acknowledges it without taking a screenshot. The DRM service
+uses its existing pointer wake if the companion is unavailable.
+
 Keep SSH open while testing. Install the paired app and companion packages,
+restart GDM to load the updated companion,
 connect to GDM with the viewer and confirm the Quality Monitor reports DRM.
 Try the usual FPS and codec controls, then sign in through GDM and verify the
 viewer reconnects to the desktop. Repeat from a powered-down display if

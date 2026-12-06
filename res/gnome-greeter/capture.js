@@ -42,11 +42,6 @@ export function start(layoutManager, sessionMode, screenShield, inputMethod) {
         return null;
 
     const uid = Shell.util_get_uid();
-    const service = new Gio.SocketService();
-    const address = Gio.UnixSocketAddress.new_with_type(
-        `rustadmin-greeter-video-${uid}`, Gio.UnixSocketAddressType.ABSTRACT);
-    service.add_address(address, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT, null);
-    let busy = false;
     let powerSaveAvailable = true;
     const screenshot = new Shell.Screenshot();
 
@@ -77,6 +72,16 @@ export function start(layoutManager, sessionMode, screenShield, inputMethod) {
         }
         if (wasBlanked || powerWasOff)
             await new Promise(resolve => GLib.timeout_add_once(GLib.PRIORITY_DEFAULT, 250, resolve));
+        return powerSaveAvailable;
+    }
+
+    async function sendWake(connection) {
+        const session = await physicalGreeterSession(uid);
+        if (!session || !sessionMode.isGreeter || !await wakeDisplay() ||
+            session !== await physicalGreeterSession(uid) || !sessionMode.isGreeter)
+            return;
+        await connection.get_output_stream().write_all_async(
+            new Uint8Array([1]), GLib.PRIORITY_DEFAULT, null);
     }
 
     async function sendFrame(connection) {
@@ -110,27 +115,41 @@ export function start(layoutManager, sessionMode, screenShield, inputMethod) {
         }
     }
 
-    service.connect('incoming', (_service, connection) => {
-        try {
-            if (busy || connection.get_socket().get_credentials().get_unix_user() !== 0) {
+    function listen(channel, handle) {
+        const service = new Gio.SocketService();
+        const address = Gio.UnixSocketAddress.new_with_type(
+            `rustadmin-greeter-${channel}-${uid}`, Gio.UnixSocketAddressType.ABSTRACT);
+        service.add_address(address, Gio.SocketType.STREAM, Gio.SocketProtocol.DEFAULT, null);
+        let busy = false;
+        service.connect('incoming', (_service, connection) => {
+            try {
+                if (busy || connection.get_socket().get_credentials().get_unix_user() !== 0) {
+                    connection.close(null);
+                    return true;
+                }
+                busy = true;
+                handle(connection).catch(error => {
+                    logError(error, `RustAdmin greeter ${channel}`);
+                }).finally(() => {
+                    busy = false;
+                    connection.close(null);
+                });
+            } catch (error) {
+                logError(error, `RustAdmin greeter ${channel} peer`);
                 connection.close(null);
-                return true;
             }
-            busy = true;
-            sendFrame(connection).catch(error => {
-                logError(error, 'RustAdmin greeter frame');
-            }).finally(() => {
-                busy = false;
-                connection.close(null);
-            });
-        } catch (error) {
-            logError(error, 'RustAdmin greeter peer');
-            connection.close(null);
-        }
-        return true;
-    });
-    service.start();
-    const services = [service];
+            return true;
+        });
+        service.start();
+        return service;
+    }
+
+    const services = [listen('video', sendFrame)];
+    try {
+        services.push(listen('wake', sendWake));
+    } catch (error) {
+        logError(error, 'RustAdmin greeter wake startup');
+    }
     try {
         services.push(startInput(layoutManager, sessionMode, inputMethod, uid, physicalGreeterSession));
     } catch (error) {
