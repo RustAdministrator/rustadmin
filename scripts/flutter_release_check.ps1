@@ -99,7 +99,8 @@ function Assert-FlutterRelease {
         Write-Host "Flutter $Installed is the latest $Channel release."
         return
     }
-    $Message = "Flutter $Installed is installed at '$FlutterRoot'; the latest $Channel release is $($Latest.version) (released $($Latest.release_date.Substring(0, 10)))."
+    $ReleaseDate = ([DateTimeOffset]$Latest.release_date).ToString("yyyy-MM-dd", [CultureInfo]::InvariantCulture)
+    $Message = "Flutter $Installed is installed at '$FlutterRoot'; the latest $Channel release is $($Latest.version) (released $ReleaseDate)."
     if ($Update) {
         Write-Host "$Message Updating the SDK..."
         Update-FlutterSdk $FlutterRoot $FlutterBat $Latest
