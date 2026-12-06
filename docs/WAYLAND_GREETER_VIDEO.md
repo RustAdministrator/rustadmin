@@ -45,6 +45,13 @@ encoded dimensions before selecting VA-API AV1 for sizes the driver can pad. It 
 AV1 if the dimensions differ, with the same DRM capture and display geometry.
 [Mesa VA-API AV1 size handling](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa/%2B/c9a8dcd63ce2356d5c575f3c4149ba68bd5c8624/src/gallium/drivers/radeonsi/radeon_vcn_enc.c)
 
+On revision 311, the viewer reconnected automatically after Ubuntu logout
+and needed a manual reconnect after Plasma logout. In the Plasma log, about
+130 ms elapsed between closing RustAdmin's connection manager and the desktop
+server losing XWayland. Revision 312 uses the Wayland session identified at
+login when sending the existing retryable close notice. Check that the same
+viewer window reconnects to GDM after logging out from Plasma.
+
 ## PNG companion trial history
 
 Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)

@@ -94,6 +94,8 @@ const QUIC_COVERING_KEYFRAME_MAX_AGE_US: u64 = 250_000;
 const SERVER_CLOSE_SEND_TIMEOUT: Duration = Duration::from_secs(1);
 #[cfg(target_os = "linux")]
 const GREETER_HANDOVER_REASON: &str = "Switching to the signed-in desktop";
+#[cfg(target_os = "linux")]
+const WAYLAND_DESKTOP_CLOSING_REASON: &str = "Wayland session is closing";
 const SHARED_VIEWER_CLOSE_REASON: &str = "Closed manually by another viewer";
 const MOVIE_MODE_HOST_CAPABLE: bool = true;
 const TEXT_MODE_HOST_CAPABLE: bool = true;
@@ -2007,6 +2009,8 @@ pub struct Connection {
     two_factor_gate: TwoFactorGate,
     keyboard: bool,
     #[cfg(target_os = "linux")]
+    wayland_session: bool,
+    #[cfg(target_os = "linux")]
     greeter_view: bool,
     #[cfg(target_os = "linux")]
     greeter_input: Option<super::greeter::GreeterInput>,
@@ -2385,6 +2389,8 @@ impl Connection {
             authorized: false,
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
             #[cfg(target_os = "linux")]
+            wayland_session: false,
+            #[cfg(target_os = "linux")]
             greeter_view: false,
             #[cfg(target_os = "linux")]
             greeter_input: None,
@@ -2631,8 +2637,8 @@ impl Connection {
                             conn.chat_unanswered = false;
                             conn.file_transferred = false;
                             conn.revoke_session_connection_grant_on_local_close();
-                            if conn.authorized && conn.is_remote() && crate::platform::current_is_wayland() {
-                                conn.close_for_wayland_transition("Wayland session is closing", true).await;
+                            if conn.authorized && conn.is_remote() && conn.wayland_session {
+                                conn.close_for_wayland_transition(WAYLAND_DESKTOP_CLOSING_REASON, true).await;
                             } else {
                                 conn.send_close_reason("").await;
                                 conn.on_close("connection manager window closed", true).await;
@@ -4671,7 +4677,10 @@ impl Connection {
         platform_additions.insert("support_resource_mode".into(), json!(true));
         #[cfg(target_os = "linux")]
         {
-            if crate::platform::current_is_wayland() {
+            // Keep the session's protocol for logout. The active seat can
+            // already be switching when the connection manager closes.
+            self.wayland_session = crate::platform::current_is_wayland();
+            if self.wayland_session {
                 platform_additions.insert("is_wayland".into(), json!(true));
             }
             #[cfg(target_os = "linux")]
@@ -9104,6 +9113,7 @@ impl Connection {
 
     #[cfg(target_os = "linux")]
     async fn close_for_wayland_transition(&mut self, reason: &str, lock: bool) {
+        log::info!("#{} notifying viewer of Wayland transition: {reason}", self.inner.id());
         self.send_close_reason(reason).await;
         // Leave the transport up briefly for the viewer to consume the notice.
         let _ = time::timeout(Duration::from_millis(200), async {
@@ -13946,13 +13956,15 @@ mod test {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn greeter_handover_close_reason_retries_in_the_same_viewer() {
-        assert!(crate::client::check_if_retry(
-            "error",
-            "Connection Error",
-            GREETER_HANDOVER_REASON,
-            false,
-        ));
+    fn wayland_transition_close_reasons_retry_in_the_same_viewer() {
+        for reason in [GREETER_HANDOVER_REASON, WAYLAND_DESKTOP_CLOSING_REASON] {
+            assert!(crate::client::check_if_retry(
+                "error",
+                "Connection Error",
+                reason,
+                false,
+            ));
+        }
     }
 
     #[test]
