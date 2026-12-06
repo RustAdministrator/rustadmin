@@ -1,5 +1,6 @@
 //! Local DMA-BUF transport between the installed service and desktop server.
 use super::{authorize_service_scoped_ipc_connection, new_listener, peer_uid_from_fd, Connection};
+use crate::platform::linux::PhysicalGreeterSession;
 use dbus::{
     blocking::{stdintf::org_freedesktop_dbus::Properties, Connection as Bus},
     Path,
@@ -25,6 +26,8 @@ use std::{
 
 const POSTFIX: &str = "_drm";
 const LOGIN: &str = "org.freedesktop.login1";
+const SEAT: &str = "org.freedesktop.login1.Seat";
+const SEAT_PATH: &str = "/org/freedesktop/login1/seat/seat0";
 const SESSION: &str = "org.freedesktop.login1.Session";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_METADATA_BYTES: usize = 64 * 1024;
@@ -43,38 +46,79 @@ pub(crate) fn enabled() -> bool {
 enum Request {
     List,
     Open(OutputId),
+    Greeter {
+        session: PhysicalGreeterSession,
+        output: Option<OutputId>,
+    },
+}
+
+fn permits_session(
+    peer_uid: u32,
+    greeter: Option<&PhysicalGreeterSession>,
+    active_id: &str,
+    session_uid: u32,
+    class: &str,
+    wayland: bool,
+    remote: bool,
+) -> bool {
+    if !wayland || remote || session_uid == 0 {
+        return false;
+    }
+    match greeter {
+        Some(expected) => {
+            peer_uid == 0
+                && class == "greeter"
+                && active_id == expected.id
+                && session_uid == expected.uid
+        }
+        None => class == "user" && peer_uid == session_uid,
+    }
 }
 
 struct Seat {
     bus: Bus,
     session: Path<'static>,
+    greeter_tty: Option<String>,
 }
 
 impl Seat {
-    fn new(uid: u32) -> ResultType<Self> {
+    fn new(uid: u32, greeter: Option<&PhysicalGreeterSession>) -> ResultType<Self> {
         let bus = Bus::new_system()?;
-        let session = Self::active_session(&bus)?;
+        let (id, session) = Self::active_session(&bus)?;
         let proxy = bus.with_proxy(LOGIN, session.clone(), TIMEOUT);
         let (session_uid, _): (u32, Path<'static>) = proxy.get(SESSION, "User")?;
         let kind: String = proxy.get(SESSION, "Type")?;
         let class: String = proxy.get(SESSION, "Class")?;
         let remote: bool = proxy.get(SESSION, "Remote")?;
-        if session_uid != uid || uid == 0 || kind != "wayland" || class != "user" || remote {
-            bail!("DRM capture requires the peer's active local Wayland desktop");
+        if !permits_session(uid, greeter, &id, session_uid, &class, kind == "wayland", remote) {
+            bail!("DRM capture is not authorized for the active physical Wayland session");
         }
-        let seat = Self { bus, session };
+        let greeter_tty = if greeter.is_some() {
+            let vt: u32 = proxy.get(SESSION, "VTNr")?;
+            if vt == 0 {
+                bail!("DRM greeter capture requires a physical VT");
+            }
+            Some(format!("tty{vt}\n"))
+        } else {
+            None
+        };
+        let seat = Self {
+            bus,
+            session,
+            greeter_tty,
+        };
         seat.check()?;
         Ok(seat)
     }
 
-    fn active_session(bus: &Bus) -> ResultType<Path<'static>> {
+    fn active_session(bus: &Bus) -> ResultType<(String, Path<'static>)> {
         let (id, path): (String, Path<'static>) = bus
-            .with_proxy(LOGIN, "/org/freedesktop/login1/seat/seat0", TIMEOUT)
-            .get("org.freedesktop.login1.Seat", "ActiveSession")?;
+            .with_proxy(LOGIN, SEAT_PATH, TIMEOUT)
+            .get(SEAT, "ActiveSession")?;
         if id.is_empty() {
             bail!("DRM capture requires an active physical desktop");
         }
-        Ok(path)
+        Ok((id, path))
     }
 
     fn check(&self) -> ResultType<()> {
@@ -82,8 +126,16 @@ impl Seat {
         // Revalidate the original seat before and after every frame export.
         let session = self.bus.with_proxy(LOGIN, self.session.clone(), TIMEOUT);
         let locked: bool = session.get(SESSION, "LockedHint")?;
-        if locked || Self::active_session(&self.bus)? != self.session {
+        if locked || Self::active_session(&self.bus)?.1 != self.session {
             bail!("DRM capture stopped because the seat changed or locked");
+        }
+        if let Some(expected) = &self.greeter_tty {
+            // The kernel may switch the foreground console before logind updates.
+            let mut active = [0; 16];
+            let len = std::fs::File::open("/sys/class/tty/tty0/active")?.read(&mut active)?;
+            if &active[..len] != expected.as_bytes() {
+                bail!("DRM capture stopped because the greeter VT is no longer active");
+            }
         }
         Ok(())
     }
@@ -129,11 +181,27 @@ fn serve_peer(stream: Connection, last_wake: &Mutex<Option<Instant>>) -> ResultT
     stream.set_write_timeout(Some(TIMEOUT))?;
 
     let request: Request = read_message(&mut stream)?;
-    let seat = Seat::new(uid)?;
-    let reply = match &request {
-        Request::List => outputs_for_capture(&seat, last_wake),
-        Request::Open(_) => scrap::drm::outputs(),
+    let (greeter, output_id) = match request {
+        Request::List => (None, None),
+        Request::Open(id) => (None, Some(id)),
+        Request::Greeter { session, output } => (Some(session), output),
     };
+    let seat = match Seat::new(uid, greeter.as_ref()) {
+        Ok(seat) => seat,
+        Err(error) => {
+            write_message::<Result<(), String>>(&mut stream, &Err(error.to_string()))?;
+            return Err(error);
+        }
+    };
+    let reply = if output_id.is_some() {
+        scrap::drm::outputs()
+    } else {
+        outputs_for_capture(&seat, last_wake)
+    }
+    .and_then(|outputs| match greeter {
+        Some(_) => physical_greeter_outputs(outputs),
+        None => Ok(outputs),
+    });
     let outputs = match reply {
         Ok(outputs) => outputs,
         Err(error) => {
@@ -142,9 +210,9 @@ fn serve_peer(stream: Connection, last_wake: &Mutex<Option<Instant>>) -> ResultT
         }
     };
     seat.check()?;
-    match request {
-        Request::List => write_message(&mut stream, &Ok::<_, String>(outputs))?,
-        Request::Open(id) => {
+    match output_id {
+        None => write_message(&mut stream, &Ok::<_, String>(outputs))?,
+        Some(id) => {
             let open = outputs
                 .into_iter()
                 .find(|output| output.id == id)
@@ -180,6 +248,40 @@ fn serve_peer(stream: Connection, last_wake: &Mutex<Option<Instant>>) -> ResultT
         }
     }
     Ok(())
+}
+
+fn physical_greeter_outputs(outputs: Vec<Output>) -> ResultType<Vec<Output>> {
+    let mut physical = Vec::new();
+    for output in outputs {
+        let card = std::path::Path::new(&output.id.card)
+            .file_name()
+            .and_then(|card| card.to_str())
+            .ok_or_else(|| anyhow!("Invalid DRM card name"))?;
+        let status = std::path::Path::new("/sys/class/drm")
+            .join(format!("{card}-{}", output.name))
+            .join("status");
+        if !std::fs::read_to_string(status).is_ok_and(|value| value.trim() == "connected") {
+            continue;
+        }
+        let device = std::process::Command::new("udevadm")
+            .args(["info", "--query=property", "--name", &output.id.card])
+            .output()?;
+        if !device.status.success() {
+            bail!("Could not verify the DRM output's physical seat");
+        }
+        let seat = std::str::from_utf8(&device.stdout)?
+            .lines()
+            .find_map(|line| line.strip_prefix("ID_SEAT="))
+            .unwrap_or("seat0");
+        if seat == "seat0" {
+            physical.push(output);
+        }
+    }
+    match physical.len() {
+        0 => bail!("No active physical DRM output was found at the Wayland login screen"),
+        1 => Ok(physical),
+        _ => bail!("DRM capture at the Wayland login screen requires one active physical monitor"),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -348,6 +450,16 @@ pub(crate) fn outputs() -> ResultType<Vec<Output>> {
     Ok(outputs)
 }
 
+pub(crate) fn greeter_output(session: &PhysicalGreeterSession) -> ResultType<Output> {
+    let (_, mut outputs): (_, Vec<Output>) = request(Request::Greeter {
+        session: session.clone(),
+        output: None,
+    })?;
+    outputs
+        .pop()
+        .ok_or_else(|| anyhow!("No physical DRM output at the Wayland login screen"))
+}
+
 fn write_packet(stream: &mut UnixStream, bytes: &[u8], fds: &[RawFd]) -> io::Result<()> {
     let size = (bytes.len() as u32).to_le_bytes();
     let sent = sendmsg::<()>(
@@ -414,7 +526,21 @@ pub(crate) struct Capturer {
 
 impl Capturer {
     pub(crate) fn new(expected: &Output) -> ResultType<Self> {
-        let (stream, output): (_, Output) = request(Request::Open(expected.id.clone()))?;
+        Self::open(expected, Request::Open(expected.id.clone()))
+    }
+
+    pub(crate) fn for_greeter(expected: &Output, session: &PhysicalGreeterSession) -> ResultType<Self> {
+        Self::open(
+            expected,
+            Request::Greeter {
+                session: session.clone(),
+                output: Some(expected.id.clone()),
+            },
+        )
+    }
+
+    fn open(expected: &Output, request_kind: Request) -> ResultType<Self> {
+        let (stream, output): (_, Output) = request(request_kind)?;
         let size = (output.width, output.height);
         if output.id != expected.id || size != (expected.width, expected.height) {
             bail!("The selected DRM output changed during capture startup");
@@ -431,6 +557,10 @@ impl Capturer {
 }
 
 impl scrap::TraitCapturer for Capturer {
+    fn capture_backend(&self) -> &'static str {
+        "DRM"
+    }
+
     fn frame(&mut self, _timeout: Duration) -> io::Result<scrap::Frame<'_>> {
         let result = self
             .stream
@@ -463,6 +593,38 @@ impl scrap::TraitCapturer for Capturer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn greeter_capture_requires_the_original_local_wayland_session_and_root_peer() {
+        let expected = PhysicalGreeterSession {
+            id: "c1".into(),
+            uid: 60578,
+        };
+        for (peer, id, uid, class, wayland, remote, allowed) in [
+            (0, "c1", 60578, "greeter", true, false, true),
+            (60578, "c1", 60578, "greeter", true, false, false),
+            (0, "c2", 60578, "greeter", true, false, false),
+            (0, "c1", 60579, "greeter", true, false, false),
+            (0, "c1", 60578, "user", true, false, false),
+            (0, "c1", 60578, "greeter", false, false, false),
+            (0, "c1", 60578, "greeter", true, true, false),
+        ] {
+            assert_eq!(
+                permits_session(peer, Some(&expected), id, uid, class, wayland, remote),
+                allowed,
+                "unexpected result for peer {peer}, session {id}, uid {uid}, class {class}",
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_capture_requires_a_matching_unprivileged_desktop_peer() {
+        assert!(permits_session(1000, None, "2", 1000, "user", true, false));
+        assert!(!permits_session(1001, None, "2", 1000, "user", true, false));
+        assert!(!permits_session(0, None, "2", 1000, "user", true, false));
+        assert!(!permits_session(0, None, "2", 0, "user", true, false));
+        assert!(!permits_session(60578, None, "c1", 60578, "greeter", true, false));
+    }
 
     #[test]
     fn display_wake_targets_connected_sleeping_connectors_on_the_same_card() {

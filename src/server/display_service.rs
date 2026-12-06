@@ -150,6 +150,10 @@ fn is_capturer_mag_supported() -> bool {
 
 #[inline]
 pub fn capture_cursor_embedded() -> bool {
+    #[cfg(target_os = "linux")]
+    if let Some(embedded) = super::greeter::capture_cursor_embedded() {
+        return embedded;
+    }
     scrap::is_cursor_embedded()
 }
 
@@ -189,7 +193,7 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
 fn check_get_displays_changed_msg() -> Option<Message> {
     #[cfg(target_os = "linux")]
     {
-        if !is_x11() {
+        if super::greeter::is_capture_host() || !is_x11() {
             return get_displays_msg();
         }
     }
@@ -202,7 +206,7 @@ pub fn check_displays_changed() -> ResultType<()> {
     {
         // Currently, wayland need to call wayland::clear() before call Display::all(), otherwise it will cause
         // block, or even crash here, https://github.com/rustdesk/rustdesk/blob/0bb4d43e9ea9d9dfb9c46c8d27d1a97cd0ad6bea/libs/scrap/src/wayland/pipewire.rs#L235
-        if !is_x11() {
+        if super::greeter::is_capture_host() || !is_x11() {
             return Ok(());
         }
     }

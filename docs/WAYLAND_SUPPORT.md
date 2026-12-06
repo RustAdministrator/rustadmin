@@ -46,7 +46,7 @@ Environment=RUSTADMIN_ALLOW_DRM_CAPTURE=1
 
 Run `sudo systemctl restart rustadmin.service`, then reconnect to the logged-in Wayland desktop from the viewer. The host log should report `Using DRM for … physical Wayland display(s)`. On the AMD host, verify that the viewer shows a live frame from DP-1 and that its keyboard and mouse work. With more monitors attached, switch between them using Display and verify that input follows the selected monitor.
 
-To return to portal capture, remove the environment entry and restart the RustAdmin service. DRM capture in this release is scoped to the active, unlocked Wayland user session on seat0. The GNOME greeter uses its existing companion. Rotated outputs and DRM-specific cursor handling are outside this port.
+To return to portal capture on the desktop, remove the environment entry and restart the RustAdmin service. DRM desktop capture is scoped to the active, unlocked Wayland user session on seat0. Revision 308 also uses DRM for an authenticated connection to the active physical Wayland greeter. [Greeter capture and test steps](WAYLAND_GREETER_VIDEO.md#drm-capture-in-210308)
 
 On the AMD host, a render-only test imported and composed two buffers allocated by the AMDGPU driver and verified the resulting pixels. The upstream layer test's EGL imports of synthetic `udmabuf` buffers fail on this host with `EGL_BAD_ALLOC`.
 

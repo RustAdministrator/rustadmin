@@ -1,3 +1,4 @@
+use crate::platform::linux::PhysicalGreeterSession;
 use hbb_common::{
     bail,
     message_proto::{message, misc, DisplayInfo, Message},
@@ -9,10 +10,7 @@ use std::{
     os::{
         fd::AsRawFd,
         linux::net::SocketAddrExt,
-        unix::{
-            fs::MetadataExt,
-            net::{SocketAddr, UnixStream},
-        },
+        unix::net::{SocketAddr, UnixStream},
     },
     process::Command,
     sync::Mutex,
@@ -24,7 +22,31 @@ pub(super) use input::GreeterInput;
 
 const MAX_PNG_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;
-static GREETER_UID: Mutex<Option<u32>> = Mutex::new(None);
+static CAPTURE: Mutex<Option<GreeterCapture>> = Mutex::new(None);
+
+#[derive(Clone)]
+enum Source {
+    Png,
+    #[cfg(feature = "drm")]
+    Drm(scrap::drm::Output),
+}
+
+#[derive(Clone)]
+pub(super) struct GreeterCapture {
+    session: PhysicalGreeterSession,
+    source: Source,
+    pub(super) display: DisplayInfo,
+}
+
+impl GreeterCapture {
+    pub(super) fn connect_input(&self) -> io::Result<GreeterInput> {
+        GreeterInput::connect(self.session.uid, &self.display)
+    }
+
+    pub(super) fn publish(self) {
+        *CAPTURE.lock().unwrap() = Some(self);
+    }
+}
 
 pub(super) fn accepts_viewer_message(msg: &Message) -> bool {
     matches!(msg.union, Some(message::Union::TestDelay(_)
@@ -49,10 +71,26 @@ pub(super) fn accepts_viewer_message(msg: &Message) -> bool {
 }
 
 pub(super) fn is_capture_host() -> bool {
-    GREETER_UID.lock().unwrap().is_some()
+    CAPTURE.lock().unwrap().is_some()
 }
 
-fn physical_greeter_uid() -> Option<u32> {
+pub(super) fn capture_cursor_embedded() -> Option<bool> {
+    CAPTURE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|capture| capture.display.cursor_embedded)
+}
+
+pub(super) fn uses_png_capture() -> bool {
+    CAPTURE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|capture| matches!(capture.source, Source::Png))
+}
+
+fn physical_greeter_session() -> Option<PhysicalGreeterSession> {
     let seat = Command::new("loginctl")
         .args(["show-seat", "seat0", "-p", "ActiveSession", "--value"])
         .output()
@@ -64,7 +102,7 @@ fn physical_greeter_uid() -> Option<u32> {
     let session = Command::new("loginctl")
         .args([
             "show-session", sid, "-p", "User", "-p", "Class", "-p", "Type", "-p", "Seat", "-p",
-            "Remote",
+            "Remote", "-p", "Active",
         ])
         .output()
         .ok()?;
@@ -72,34 +110,71 @@ fn physical_greeter_uid() -> Option<u32> {
         return None;
     }
     let properties = std::str::from_utf8(&session.stdout).ok()?;
-    for property in ["Class=greeter", "Type=wayland", "Seat=seat0", "Remote=no"] {
+    for property in [
+        "Class=greeter",
+        "Type=wayland",
+        "Seat=seat0",
+        "Remote=no",
+        "Active=yes",
+    ] {
         if !properties.lines().any(|line| line == property) {
             return None;
         }
     }
-    properties
+    let uid = properties
         .lines()
         .find_map(|line| line.strip_prefix("User="))?
         .parse::<u32>()
         .ok()
-        .filter(|uid| *uid != 0)
+        .filter(|uid| *uid != 0)?;
+    Some(PhysicalGreeterSession {
+        id: sid.to_owned(),
+        uid,
+    })
 }
 
-pub(super) fn probe() -> Option<DisplayInfo> {
-    if std::fs::metadata("/proc/self").ok()?.uid() != 0 {
-        return None;
+pub(super) fn probe() -> ResultType<Option<GreeterCapture>> {
+    if !nix::unistd::geteuid().is_root() {
+        return Ok(None);
     }
-    let uid = physical_greeter_uid()?;
-    let address = video_address(uid).ok()?;
-    let frame = match read_frame(&address, uid, &mut Vec::new()) {
+    let Some(session) = physical_greeter_session() else {
+        return Ok(None);
+    };
+    #[cfg(feature = "drm")]
+    if crate::ipc::drm::enabled() {
+        let output = crate::ipc::drm::greeter_output(&session)?;
+        // Verify that the elected scanout can be opened and imported before reporting it.
+        let mut capturer = crate::ipc::drm::Capturer::for_greeter(&output, &session)?;
+        capturer.frame(Duration::ZERO)?;
+        let display = DisplayInfo {
+            name: output.name.clone(),
+            width: output.width as i32,
+            height: output.height as i32,
+            online: true,
+            scale: 1.0,
+            // libdrmtap excludes the hardware cursor plane from the video buffer.
+            cursor_embedded: false,
+            ..Default::default()
+        };
+        hbb_common::log::info!(
+            "Physical Wayland greeter capture uses DRM output {} ({}x{})",
+            display.name, display.width, display.height
+        );
+        return Ok(Some(GreeterCapture {
+            session,
+            source: Source::Drm(output),
+            display,
+        }));
+    }
+    let address = video_address(session.uid)?;
+    let frame = match read_frame(&address, session.uid, &mut Vec::new()) {
         Ok(frame) => frame,
         Err(error) => {
             hbb_common::log::debug!("Physical GDM capture unavailable: {error}");
-            return None;
+            return Ok(None);
         }
     };
-    *GREETER_UID.lock().unwrap() = Some(uid);
-    Some(DisplayInfo {
+    let display = DisplayInfo {
         name: "GDM primary monitor".to_owned(),
         width: frame.width() as i32,
         height: frame.height() as i32,
@@ -107,7 +182,12 @@ pub(super) fn probe() -> Option<DisplayInfo> {
         scale: 1.0,
         cursor_embedded: true,
         ..Default::default()
-    })
+    };
+    Ok(Some(GreeterCapture {
+        session,
+        source: Source::Png,
+        display,
+    }))
 }
 
 fn video_address(uid: u32) -> io::Result<SocketAddr> {
@@ -155,6 +235,10 @@ struct GreeterCapturer {
 }
 
 impl TraitCapturer for GreeterCapturer {
+    fn capture_backend(&self) -> &'static str {
+        "GDM PNG"
+    }
+
     fn frame<'a>(&'a mut self, _timeout: Duration) -> io::Result<Frame<'a>> {
         // The shared video service already paces capture from the active QoS profile.
         self.pixels = read_frame(&self.address, self.uid, &mut self.png)?;
@@ -168,30 +252,48 @@ impl TraitCapturer for GreeterCapturer {
 }
 
 pub(super) fn capturer(current: usize) -> ResultType<super::video_service::CapturerInfo> {
-    let uid = *GREETER_UID.lock().unwrap();
-    let Some(uid) = uid else {
+    let capture = CAPTURE.lock().unwrap().clone();
+    let Some(capture) = capture else {
         bail!("GDM capture has not been authorized");
     };
     if current != 0 {
-        bail!("The GDM prototype shares the primary display");
+        bail!("The Wayland greeter shares one physical monitor");
     }
-    let address = video_address(uid)?;
-    let mut png = Vec::new();
-    let pixels = read_frame(&address, uid, &mut png)?;
+    let capturer: Box<dyn TraitCapturer> = match capture.source {
+        Source::Png => Box::new(png_capturer(&capture.session)?),
+        #[cfg(feature = "drm")]
+        Source::Drm(output) => Box::new(crate::ipc::drm::Capturer::for_greeter(
+            &output,
+            &capture.session,
+        )?),
+    };
     Ok(super::video_service::CapturerInfo {
         origin: (0, 0),
-        width: pixels.width() as usize,
-        height: pixels.height() as usize,
+        width: capture.display.width as usize,
+        height: capture.display.height as usize,
         ndisplay: 1,
         current,
         privacy_mode_id: 0,
         _capturer_privacy_mode_id: 0,
-        capturer: Box::new(GreeterCapturer {
-            address,
-            uid,
-            png,
-            pixels,
-        }),
+        capturer,
+    })
+}
+
+fn png_capturer(session: &PhysicalGreeterSession) -> ResultType<GreeterCapturer> {
+    if !physical_greeter_session()
+        .is_some_and(|active| active.id == session.id && active.uid == session.uid)
+    {
+        bail!("The physical Wayland greeter session changed");
+    }
+    let uid = session.uid;
+    let address = video_address(uid)?;
+    let mut png = Vec::new();
+    let pixels = read_frame(&address, uid, &mut png)?;
+    Ok(GreeterCapturer {
+        address,
+        uid,
+        png,
+        pixels,
     })
 }
 

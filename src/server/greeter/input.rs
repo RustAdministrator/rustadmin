@@ -35,9 +35,7 @@ pub(crate) struct GreeterInput {
 }
 
 impl GreeterInput {
-    pub(crate) fn connect(display: &DisplayInfo) -> io::Result<Self> {
-        let uid = (*super::GREETER_UID.lock().unwrap())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+    pub(super) fn connect(uid: u32, display: &DisplayInfo) -> io::Result<Self> {
         let address = SocketAddr::from_abstract_name(format!("rustadmin-greeter-input-{uid}"))?;
         let mut stream = UnixStream::connect_addr(&address)?;
         if crate::ipc::peer_uid_from_fd(stream.as_raw_fd()) != Some(uid) {

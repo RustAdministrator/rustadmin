@@ -1365,7 +1365,7 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         source,
     };
     #[cfg(target_os = "linux")]
-    if source.is_monitor() && !is_x11() {
+    if source.is_monitor() && !super::greeter::is_capture_host() && !is_x11() {
         let mut recovery = None;
         GenericService::run(&vs, move |vs| run_wayland(vs, &mut recovery));
         return vs.sp;
@@ -3704,7 +3704,9 @@ fn run(vs: VideoService) -> ResultType<()> {
     );
     #[cfg(windows)]
     let mut capture_backend = c.capture_backend();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    let capture_backend = c.capture_backend();
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let capture_backend = "Unknown";
     let resource_mode = scrap::codec::host_resource_mode();
     let start = time::Instant::now();
@@ -5793,6 +5795,10 @@ fn try_broadcast_display_changed(
     cap: &CapturerInfo,
     refresh: bool,
 ) -> ResultType<()> {
+    #[cfg(target_os = "linux")]
+    if super::greeter::is_capture_host() {
+        return Ok(());
+    }
     if refresh {
         // Get display information immediately.
         crate::display_service::check_displays_changed().ok();

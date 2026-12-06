@@ -176,6 +176,13 @@ pub fn is_login_screen_wayland() -> bool {
     is_gdm_user(&values[1]) && get_display_server_of_session(&values[0]) == DISPLAY_SERVER_WAYLAND
 }
 
+#[derive(Clone)]
+#[cfg_attr(feature = "drm", derive(serde::Deserialize, serde::Serialize))]
+pub(crate) struct PhysicalGreeterSession {
+    pub id: String,
+    pub uid: u32,
+}
+
 #[inline]
 fn sleep_millis(millis: u64) {
     std::thread::sleep(Duration::from_millis(millis));

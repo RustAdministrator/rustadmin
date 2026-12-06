@@ -4555,18 +4555,25 @@ impl Connection {
         }
         self.apply_session_permission_defaults();
         #[cfg(target_os = "linux")]
-        let greeter_display = if self.is_remote() && crate::platform::linux::is_login_screen_wayland() {
-            super::greeter::probe()
+        let greeter_capture = if self.is_remote() && crate::platform::linux::is_login_screen_wayland() {
+            let probe = tokio::task::spawn_blocking(super::greeter::probe).await;
+            match probe.unwrap_or_else(|error| Err(error.into())) {
+                Ok(capture) => capture,
+                Err(error) => {
+                    log::warn!("Physical Wayland greeter capture could not start: {error}");
+                    self.send_login_error(format!("Wayland greeter capture could not start: {error}"))
+                        .await;
+                    return false;
+                }
+            }
         } else {
             None
         };
-        #[cfg(not(target_os = "linux"))]
-        let greeter_display: Option<DisplayInfo> = None;
         #[cfg(target_os = "linux")]
-        if let Some(display) = greeter_display.as_ref() {
+        if let Some(capture) = greeter_capture.as_ref() {
             self.greeter_view = true;
             if self.keyboard {
-                match super::greeter::GreeterInput::connect(display) {
+                match capture.connect_input() {
                     Ok(input) => self.greeter_input = Some(input),
                     Err(error) => log::info!("Physical GDM input unavailable: {error}"),
                 }
@@ -4606,6 +4613,14 @@ impl Connection {
             return false;
         }
         self.authorized = true;
+        #[cfg(target_os = "linux")]
+        let greeter_display = greeter_capture.map(|capture| {
+            let display = capture.display.clone();
+            capture.publish();
+            display
+        });
+        #[cfg(not(target_os = "linux"))]
+        let greeter_display: Option<DisplayInfo> = None;
         self.prelogin_ticket = None;
         raii::activate_control_permissions(self.inner.id(), &self.control_permissions);
         let auth_conn_type = self.current_conn_type();
@@ -4837,7 +4852,7 @@ impl Connection {
             res.set_peer_info(pi);
             self.update_codec_on_login();
         } else {
-            let encoding = if greeter_display.is_some() {
+            let encoding = if self.uses_greeter_png() {
                 // VP9 is the baseline codec and has no flag in SupportedEncoding.
                 SupportedEncoding::default()
             } else {
@@ -5772,10 +5787,16 @@ impl Connection {
         Self::is_permission_enabled_locally(enable_prefix_option)
     }
 
+    fn uses_greeter_png(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.greeter_view && super::greeter::uses_png_capture();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     fn update_codec_on_login(&mut self) {
         use scrap::codec::{Encoder, EncodingUpdate::*};
-        #[cfg(target_os = "linux")]
-        if self.greeter_view {
+        if self.uses_greeter_png() {
             let feedback = self
                 .lr
                 .option
@@ -5784,7 +5805,7 @@ impl Connection {
                 .is_some_and(|decoding| decoding.video_feedback);
             self.set_video_feedback_capability(feedback);
             Encoder::update(NewOnlyVP9(self.inner.id()));
-            log::info!("Physical GDM greeter video uses software VP9");
+            log::info!("Physical GDM PNG capture uses software VP9");
             return;
         }
         if let Some(o) = self.lr.clone().option.as_ref() {
@@ -8597,8 +8618,6 @@ impl Connection {
         let id = self.inner.id();
         #[cfg(target_os = "linux")]
         let greeter_view = self.greeter_view;
-        #[cfg(not(target_os = "linux"))]
-        let greeter_view = false;
         if desktop {
             if let Ok(suspended) = o.video_suspended.enum_value() {
                 if suspended != BoolOption::NotSet {
@@ -8609,8 +8628,8 @@ impl Connection {
         if video {
             if let Some(decoding) = o.supported_decoding.as_ref() {
                 self.set_video_feedback_capability(decoding.video_feedback);
-                // The greeter pipeline advertises and uses the VP9 baseline.
-                if !greeter_view {
+                // The PNG compatibility path advertises the VP9 baseline.
+                if !self.uses_greeter_png() {
                     scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(
                         id, decoding.clone(),
                     ));

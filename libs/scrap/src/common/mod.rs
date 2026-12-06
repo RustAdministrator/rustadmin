@@ -152,11 +152,12 @@ pub trait TraitCapturer {
     fn is_cpu_only(&self) -> bool {
         false
     }
-    #[cfg(windows)]
     fn capture_backend(&self) -> &'static str {
+        #[cfg(windows)]
         if self.is_gdi() {
-            "Windows GDI"
-        } else if self.is_cpu_only() {
+            return "Windows GDI";
+        }
+        if self.is_cpu_only() {
             "CPU capture"
         } else {
             "Unknown"

@@ -1,5 +1,30 @@
 # Physical GNOME greeter video trial
 
+## DRM capture in 2.1.0.308
+
+RustDesk's DRM greeter path exports the active scanout as DMA-BUFs and imports
+them into the desktop video pipeline. RustAdmin uses the same approach with its
+existing DRM service, codec negotiation, frame pacing and quality controls.
+The existing service option `RUSTADMIN_ALLOW_DRM_CAPTURE=1` enables this path
+on builds with `--drm`. GDM input still uses the companion and GDM handles the
+OS password. [Upstream greeter change](https://github.com/rustdesk/rustdesk/commit/d829d1410)
+
+After viewer authentication, the root RustAdmin greeter server requests capture
+for the active local Wayland greeter session on `seat0`. The DRM service checks
+the IPC peer, logind session ID and UID, and active kernel VT. It rechecks the
+seat before and after exporting each frame. This release uses one connected,
+active physical output at the greeter so the video and the input companion
+refer to the same monitor. Builds with DRM capture disabled can still use the
+PNG companion for video.
+
+Keep SSH open while testing. Install the paired app and companion packages,
+connect to GDM with the viewer and confirm the Quality Monitor reports DRM.
+Try the usual FPS and codec controls, then sign in through GDM and verify the
+viewer reconnects to the desktop. Repeat from a powered-down display if
+available to verify display wake and capture together.
+
+## PNG companion trial history
+
 Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)
 
 The companion checks the active logind session on `seat0` before and after each frame. It accepts local capture requests only from UID 0. RustAdmin checks the socket peer against the current Wayland greeter UID and requests its first frame after viewer authentication. Greeter sessions accept video refresh and feedback messages. Revisions 289 through 291 share video only.
