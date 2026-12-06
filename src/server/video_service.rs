@@ -5446,7 +5446,7 @@ fn get_encoder_config(
             #[cfg(feature = "hwcodec")]
             if Encoder::av1_hardware_allowed() {
                 if let Some(hw) = HwRamEncoder::try_get_hardware(CodecFormat::AV1) {
-                    return Ok(EncoderCfg::HWRAM(HwRamEncoderConfig {
+                    let config = HwRamEncoderConfig {
                         name: hw.name,
                         mc_name: hw.mc_name,
                         width: c.width,
@@ -5455,9 +5455,16 @@ fn get_encoder_config(
                         fps: encoder_fps,
                         keyframe_interval,
                         profile: Default::default(),
-                    }));
+                    };
+                    match HwRamEncoder::verify_av1_dimensions(&config) {
+                        Ok(()) => return Ok(EncoderCfg::HWRAM(config)),
+                        Err(error) => {
+                            let reason = format!("AV1 hardware size check failed: {error}");
+                            log::warn!("{reason}; using software AV1");
+                            hardware_encoding_failed(&_name, &reason);
+                        }
+                    }
                 }
-
             }
             Ok(EncoderCfg::AOM(AomEncoderConfig {
                 width: c.width as _,

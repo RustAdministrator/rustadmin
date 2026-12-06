@@ -586,6 +586,26 @@ pub struct AomDecoder {
 }
 
 impl AomDecoder {
+    #[cfg(feature = "hwcodec")]
+    pub(super) fn stream_dimensions(data: &[u8]) -> Result<(usize, usize)> {
+        let mut info = aom_codec_stream_info_t {
+            w: 0,
+            h: 0,
+            is_kf: 0,
+            number_spatial_layers: 0,
+            number_temporal_layers: 0,
+            is_annexb: 0,
+        };
+        let decoder = call_aom_ptr!(aom_codec_av1_dx());
+        call_aom!(aom_codec_peek_stream_info(
+            decoder,
+            data.as_ptr(),
+            data.len(),
+            &mut info,
+        ));
+        Ok((info.w as usize, info.h as usize))
+    }
+
     pub fn new() -> Result<Self> {
         let i = call_aom_ptr!(aom_codec_av1_dx());
         let mut ctx = Default::default();

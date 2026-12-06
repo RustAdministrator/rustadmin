@@ -781,6 +781,15 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a VA-API AMD VCN 4 encoder that pads 1080p AV1"]
+    fn av1_vaapi_rejects_padded_1080p_output() {
+        let config = encoder_config("av1_vaapi", HwEncoderProfile::Default);
+        let error = HwRamEncoder::verify_av1_dimensions(&config).unwrap_err();
+        assert!(error.to_string().contains("1920x1082"), "{error}");
+    }
+
     #[test]
     fn encoder_backend_preference_ranks_candidates_without_disabling_either_kind() {
         for (format, data_format, hw_name, sw_name) in [
@@ -1507,6 +1516,41 @@ mod tests {
 }
 
 impl HwRamEncoder {
+    pub fn verify_av1_dimensions(config: &HwRamEncoderConfig) -> ResultType<()> {
+        // Older AMD VCN encoders can write aligned dimensions into the AV1
+        // sequence header. Probe the actual encoder at potentially padded sizes.
+        if config.name != "av1_vaapi" || (config.width % 64 == 0 && config.height % 16 == 0) {
+            return Ok(());
+        }
+        let mut probe = Self::new(EncoderCfg::HWRAM(config.clone()), false)?;
+        let length = probe.encoder.length;
+        if length <= 0 {
+            bail!("{} returned an invalid input layout", config.name);
+        }
+        let yuv = vec![128; length as usize];
+        let fps = i64::from(normalized_encoder_fps(config.fps));
+        for frame in 0..4 {
+            let packets = match probe.encoder.encode(&yuv, frame * 1000 / fps, false) {
+                Ok(packets) => packets,
+                Err(ERR_NO_PACKET) => continue,
+                Err(error) => bail!("{} size probe failed: {error}", config.name),
+            };
+            if let Some(keyframe) = packets.iter().find(|packet| packet.key == 1) {
+                let (width, height) = crate::aom::AomDecoder::stream_dimensions(&keyframe.data)?;
+                if (width, height) != (config.width, config.height) {
+                    bail!(
+                        "{} encoded {}x{} as {width}x{height}",
+                        config.name,
+                        config.width,
+                        config.height,
+                    );
+                }
+                return Ok(());
+            }
+        }
+        bail!("{} returned no keyframe for the size probe", config.name)
+    }
+
     fn supports_in_place_keyframe(name: &str) -> bool {
         ["nvenc", "_amf", "_qsv"]
             .iter()
