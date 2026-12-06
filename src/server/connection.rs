@@ -6044,7 +6044,7 @@ impl Connection {
                 )
         {
             log::info!(
-                "#{} diag video startup released by first render submission: display={}, stream_id={}, frame_id={}",
+                "#{} diag video stream first render submitted: display={}, stream_id={}, frame_id={}",
                 self.inner.id(),
                 feedback.display,
                 feedback.stream_id,

@@ -716,7 +716,9 @@ fn minimum_ratio_for_quality(
 struct ViewerStartupState {
     stream_id: Option<u64>,
     render_started: bool,
-    started_at: Instant,
+    // Startup QoS belongs to the viewer's subscription. Replacing the encoder
+    // changes the stream whose frames must be tracked, but keeps this deadline.
+    startup_since: Option<Instant>,
 }
 
 impl ViewerStartupState {
@@ -724,11 +726,11 @@ impl ViewerStartupState {
         Self {
             stream_id: None,
             render_started: false,
-            started_at: now,
+            startup_since: Some(now),
         }
     }
 
-    fn begin_stream(&mut self, stream_id: u64, now: Instant) -> bool {
+    fn begin_stream(&mut self, stream_id: u64) -> bool {
         if self.stream_id == Some(stream_id) {
             return true;
         }
@@ -737,14 +739,11 @@ impl ViewerStartupState {
         }
         self.stream_id = Some(stream_id);
         self.render_started = false;
-        self.started_at = now;
         true
     }
 
     fn reset(&mut self, now: Instant) {
-        self.stream_id = None;
-        self.render_started = false;
-        self.started_at = now;
+        *self = Self::new(now);
     }
 }
 
@@ -1288,7 +1287,6 @@ impl VideoQoS {
         if self.locked_fps(video_service_name).is_some() {
             return false;
         }
-        let mut has_established_viewer = false;
         let mut has_starting_viewer = false;
         for user in display
             .subscribers
@@ -1298,11 +1296,12 @@ impl VideoQoS {
             let Some(startup) = user.video_startup_by_service.get(video_service_name) else {
                 continue;
             };
-            has_established_viewer |= startup.render_started;
-            has_starting_viewer |=
-                !startup.render_started && startup.started_at.elapsed() < STARTUP_SAFE_WINDOW;
+            let Some(started_at) = startup.startup_since else {
+                return false;
+            };
+            has_starting_viewer |= started_at.elapsed() < STARTUP_SAFE_WINDOW;
         }
-        !has_established_viewer && has_starting_viewer
+        has_starting_viewer
     }
 
     // Check if any user is in recording mode
@@ -1766,7 +1765,7 @@ impl VideoQoS {
         let Some(startup) = user.video_startup_by_service.get_mut(video_service_name) else {
             return;
         };
-        if !startup.begin_stream(feedback.stream_id, Instant::now()) {
+        if !startup.begin_stream(feedback.stream_id) {
             return;
         }
         if user.video_profile != VideoProfile::Movie {
@@ -1896,6 +1895,7 @@ impl VideoQoS {
                 return false;
             }
             startup.render_started = true;
+            startup.startup_since = None;
             // One end-to-end rendered frame is enough to leave the conservative
             // bootstrap profile. A measured delay sample still takes priority.
             if user.delay.fps.is_none() && !user.delay.response_delayed {
@@ -1920,7 +1920,7 @@ impl VideoQoS {
             .and_then(|user| user.video_startup_by_service.get_mut(&video_service_name))
             .map(|startup| {
                 let stream_id = startup.stream_id.unwrap_or(1);
-                startup.begin_stream(stream_id, Instant::now());
+                startup.begin_stream(stream_id);
                 stream_id
             })
             .unwrap_or(1);
@@ -2875,6 +2875,7 @@ mod tests {
             .unwrap();
         startup.stream_id = Some(1);
         startup.render_started = true;
+        startup.startup_since = None;
     }
 
     fn expire_viewer_startup(qos: &mut VideoQoS, id: i32, video_service_name: &str) {
@@ -2882,7 +2883,7 @@ mod tests {
             .get_mut(&id)
             .and_then(|user| user.video_startup_by_service.get_mut(video_service_name))
             .unwrap()
-            .started_at = Instant::now() - STARTUP_SAFE_WINDOW - Duration::from_secs(1);
+            .startup_since = Some(Instant::now() - STARTUP_SAFE_WINDOW - Duration::from_secs(1));
     }
 
     fn transport_loss_sample(
@@ -3669,6 +3670,35 @@ mod tests {
         assert!(!qos.startup_safe_mode(MONITOR_SERVICE));
         assert_eq!(qos.ratio(MONITOR_SERVICE), BR_BALANCED);
         assert_eq!(qos.fps(MONITOR_SERVICE), FPS);
+    }
+
+    #[test]
+    fn encoder_restart_keeps_the_established_viewers_quality() {
+        let mut qos = qos_with_viewers(MONITOR_SERVICE, &[1]);
+        qos.user_video_feedback_capability(1, true);
+        assert_eq!(qos.ratio(MONITOR_SERVICE), STARTUP_SAFE_RATIO);
+        assert!(qos.user_video_frame_rendered(1));
+
+        for stream_id in [2, 3] {
+            // A fixed-quality encoder has to restart once to apply the new ratio.
+            qos.remove_display(MONITOR_SERVICE);
+            qos.new_display(MONITOR_SERVICE.to_owned());
+            qos.sync_subscribers(MONITOR_SERVICE, HashSet::from([1]));
+            assert_eq!(qos.ratio(MONITOR_SERVICE), BR_BALANCED);
+
+            qos.user_video_feedback(
+                1,
+                MONITOR_SERVICE,
+                &VideoFeedback {
+                    stream_id,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(qos.ratio(MONITOR_SERVICE), BR_BALANCED);
+            assert!(!qos.movie_viewer_metrics(MONITOR_SERVICE).all_rendered);
+            assert!(qos.user_video_frame_rendered_for_service(1, MONITOR_SERVICE, stream_id));
+            assert!(qos.movie_viewer_metrics(MONITOR_SERVICE).all_rendered);
+        }
     }
 
     #[test]

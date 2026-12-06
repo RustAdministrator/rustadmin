@@ -29,6 +29,14 @@ Try the usual FPS and codec controls, then sign in through GDM and verify the
 viewer reconnects to the desktop. Repeat from a powered-down display if
 available to verify display wake and capture together.
 
+On AMD, revision 309 reached the GDM greeter and handed off successfully to
+the signed-in Plasma Wayland desktop. The desktop's VA-API AV1 encoder then
+restarted about once a second because each new stream reactivated startup
+quality. Revision 310 keeps the startup quality state across encoder restarts
+for the same viewer while still tracking the first rendered frame of each
+stream. With hardware AV1 selected, verify that desktop video continues
+after the initial quality change.
+
 ## PNG companion trial history
 
 Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)
