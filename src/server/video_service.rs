@@ -5125,7 +5125,7 @@ fn setup_encoder(
     #[allow(unused_mut)]
     let mut encoder_cfg = get_encoder_config(
         &c,
-        name.to_string(),
+        &name,
         quality,
         client_record || record_incoming,
         last_portable_service_running,
@@ -5148,7 +5148,7 @@ fn setup_encoder(
                 );
                 encoder_cfg = get_encoder_config(
                     &c,
-                    name.to_string(),
+                    &name,
                     quality,
                     client_record || record_incoming,
                     last_portable_service_running,
@@ -5312,7 +5312,7 @@ fn recreate_encoder_at_fps(
 
 fn get_encoder_config(
     c: &CapturerInfo,
-    _name: String,
+    _name: &str,
     quality: f32,
     record: bool,
     _portable_service: bool,
@@ -5321,7 +5321,7 @@ fn get_encoder_config(
 ) -> ResultType<EncoderCfg> {
     #[cfg(all(windows, feature = "vram"))]
     {
-        let texture_off = texture_encoding_off_reason(&_name);
+        let texture_off = texture_encoding_off_reason(_name);
         if _portable_service
             || c.is_gdi()
             || c.is_cpu_only()
@@ -5335,7 +5335,7 @@ fn get_encoder_config(
                 _portable_service,
                 texture_off
             );
-            VRamEncoder::set_not_use(_name, true);
+            VRamEncoder::set_not_use(_name.to_owned(), true);
         }
     }
     #[cfg(feature = "vram")]
@@ -5461,7 +5461,7 @@ fn get_encoder_config(
                         Err(error) => {
                             let reason = format!("AV1 hardware size check failed: {error}");
                             log::warn!("{reason}; using software AV1");
-                            hardware_encoding_failed(&_name, &reason);
+                            hardware_encoding_failed(_name, &reason);
                         }
                     }
                 }
