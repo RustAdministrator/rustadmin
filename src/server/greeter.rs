@@ -16,7 +16,7 @@ use std::{
     },
     process::Command,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 mod input;
@@ -24,7 +24,6 @@ pub(super) use input::GreeterInput;
 
 const MAX_PNG_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;
-const FRAME_INTERVAL: Duration = Duration::from_millis(750);
 static GREETER_UID: Mutex<Option<u32>> = Mutex::new(None);
 
 pub(super) fn accepts_viewer_message(msg: &Message) -> bool {
@@ -91,7 +90,8 @@ pub(super) fn probe() -> Option<DisplayInfo> {
         return None;
     }
     let uid = physical_greeter_uid()?;
-    let frame = match read_frame(uid) {
+    let address = video_address(uid).ok()?;
+    let frame = match read_frame(&address, uid, &mut Vec::new()) {
         Ok(frame) => frame,
         Err(error) => {
             hbb_common::log::debug!("Physical GDM capture unavailable: {error}");
@@ -110,9 +110,12 @@ pub(super) fn probe() -> Option<DisplayInfo> {
     })
 }
 
-fn read_frame(uid: u32) -> io::Result<image::RgbaImage> {
-    let address = SocketAddr::from_abstract_name(format!("rustadmin-greeter-video-{uid}"))?;
-    let stream = UnixStream::connect_addr(&address)?;
+fn video_address(uid: u32) -> io::Result<SocketAddr> {
+    SocketAddr::from_abstract_name(format!("rustadmin-greeter-video-{uid}"))
+}
+
+fn read_frame(address: &SocketAddr, uid: u32, png: &mut Vec<u8>) -> io::Result<image::RgbaImage> {
+    let stream = UnixStream::connect_addr(address)?;
     if crate::ipc::peer_uid_from_fd(stream.as_raw_fd()) != Some(uid) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -120,9 +123,9 @@ fn read_frame(uid: u32) -> io::Result<image::RgbaImage> {
         ));
     }
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let mut png = Vec::new();
-    stream.take(MAX_PNG_BYTES + 1).read_to_end(&mut png)?;
-    decode_frame(&png)
+    png.clear();
+    stream.take(MAX_PNG_BYTES + 1).read_to_end(png)?;
+    decode_frame(png)
 }
 
 fn decode_frame(png: &[u8]) -> io::Result<image::RgbaImage> {
@@ -145,20 +148,16 @@ fn decode_frame(png: &[u8]) -> io::Result<image::RgbaImage> {
 }
 
 struct GreeterCapturer {
+    address: SocketAddr,
     uid: u32,
+    png: Vec<u8>,
     pixels: image::RgbaImage,
-    next_frame: Instant,
 }
 
 impl TraitCapturer for GreeterCapturer {
-    fn frame<'a>(&'a mut self, timeout: Duration) -> io::Result<Frame<'a>> {
-        let wait = self.next_frame.saturating_duration_since(Instant::now());
-        if !wait.is_zero() {
-            std::thread::sleep(wait.min(timeout));
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        self.next_frame = Instant::now() + FRAME_INTERVAL;
-        self.pixels = read_frame(self.uid)?;
+    fn frame<'a>(&'a mut self, _timeout: Duration) -> io::Result<Frame<'a>> {
+        // The shared video service already paces capture from the active QoS profile.
+        self.pixels = read_frame(&self.address, self.uid, &mut self.png)?;
         Ok(Frame::PixelBuffer(PixelBuffer::new(
             self.pixels.as_raw(),
             Pixfmt::RGBA,
@@ -176,7 +175,9 @@ pub(super) fn capturer(current: usize) -> ResultType<super::video_service::Captu
     if current != 0 {
         bail!("The GDM prototype shares the primary display");
     }
-    let pixels = read_frame(uid)?;
+    let address = video_address(uid)?;
+    let mut png = Vec::new();
+    let pixels = read_frame(&address, uid, &mut png)?;
     Ok(super::video_service::CapturerInfo {
         origin: (0, 0),
         width: pixels.width() as usize,
@@ -186,9 +187,10 @@ pub(super) fn capturer(current: usize) -> ResultType<super::video_service::Captu
         privacy_mode_id: 0,
         _capturer_privacy_mode_id: 0,
         capturer: Box::new(GreeterCapturer {
+            address,
             uid,
+            png,
             pixels,
-            next_frame: Instant::now(),
         }),
     })
 }
@@ -207,6 +209,40 @@ mod tests {
             .unwrap();
         assert_eq!(decode_frame(&encoded).unwrap().as_raw().as_slice(), pixels);
         assert!(decode_frame(b"not a PNG").is_err());
+    }
+
+    #[test]
+    fn greeter_capture_returns_frames_on_consecutive_video_service_ticks() {
+        use std::{io::Write, os::unix::net::UnixListener};
+
+        let address = SocketAddr::from_abstract_name(format!(
+            "rustadmin-greeter-cadence-test-{}",
+            std::process::id()
+        ))
+        .unwrap();
+        let listener = UnixListener::bind_addr(&address).unwrap();
+        let uid = nix::unistd::geteuid().as_raw();
+        let sender = std::thread::spawn(move || {
+            for pixels in [[1, 2, 3, 255], [4, 5, 6, 255]] {
+                let (mut stream, _) = listener.accept().unwrap();
+                image::codecs::png::PngEncoder::new(&mut stream)
+                    .write_image(&pixels, 1, 1, image::ColorType::Rgba8)
+                    .unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        let mut capturer = GreeterCapturer {
+            address,
+            uid,
+            png: Vec::new(),
+            pixels: image::RgbaImage::new(1, 1),
+        };
+        // The Movie pacer uses a zero capture wait because it already owns the cadence.
+        assert!(capturer.frame(Duration::ZERO).is_ok());
+        assert_eq!(capturer.pixels.as_raw().as_slice(), [1, 2, 3, 255]);
+        assert!(capturer.frame(Duration::ZERO).is_ok());
+        assert_eq!(capturer.pixels.as_raw().as_slice(), [4, 5, 6, 255]);
+        sender.join().unwrap();
     }
 
     #[test]

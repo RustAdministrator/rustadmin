@@ -4581,7 +4581,6 @@ impl Connection {
             self.restart = false;
             self.recording = false;
             self.block_input = false;
-            self.options_in_login = None;
         }
         let permission_updates = self.effective_permission_updates();
         log::info!(
@@ -4838,12 +4837,13 @@ impl Connection {
             res.set_peer_info(pi);
             self.update_codec_on_login();
         } else {
-            let supported_encoding = if greeter_display.is_some() {
+            let encoding = if greeter_display.is_some() {
                 // VP9 is the baseline codec and has no flag in SupportedEncoding.
                 SupportedEncoding::default()
             } else {
-                supported_encoding_with_movie_mode(scrap::codec::Encoder::supported_encoding())
+                scrap::codec::Encoder::supported_encoding()
             };
+            let supported_encoding = supported_encoding_with_movie_mode(encoding);
             self.last_supported_encoding = Some(supported_encoding.clone());
             log::info!("peer info supported_encoding: {:?}", supported_encoding);
             pi.encoding = Some(supported_encoding).into();
@@ -7464,18 +7464,6 @@ impl Connection {
                         crate::clipboard::log_remote_debug_event(event);
                     }
                     Some(misc::Union::Option(o)) => {
-                        #[cfg(target_os = "linux")]
-                        if self.greeter_view {
-                            match o.disable_keyboard.enum_value_or_default() {
-                                BoolOption::Yes => {
-                                    self.disable_keyboard = true;
-                                    self.revoke_remote_input_authorization();
-                                }
-                                BoolOption::No => self.disable_keyboard = false,
-                                BoolOption::NotSet => {}
-                            }
-                            return true;
-                        }
                         let o = match self.session_conn_type() {
                             Some(conn_type) => super::session_scope::scoped_option(conn_type, &o),
                             None => o,
@@ -8607,6 +8595,10 @@ impl Connection {
         let desktop = self.authorized && kind == AuthConnType::Remote;
         let video = desktop || (self.authorized && kind == AuthConnType::ViewCamera);
         let id = self.inner.id();
+        #[cfg(target_os = "linux")]
+        let greeter_view = self.greeter_view;
+        #[cfg(not(target_os = "linux"))]
+        let greeter_view = false;
         if desktop {
             if let Ok(suspended) = o.video_suspended.enum_value() {
                 if suspended != BoolOption::NotSet {
@@ -8617,9 +8609,12 @@ impl Connection {
         if video {
             if let Some(decoding) = o.supported_decoding.as_ref() {
                 self.set_video_feedback_capability(decoding.video_feedback);
-                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(
-                    id, decoding.clone(),
-                ));
+                // The greeter pipeline advertises and uses the VP9 baseline.
+                if !greeter_view {
+                    scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(
+                        id, decoding.clone(),
+                    ));
+                }
             }
             let profile = VideoProfile::from_wire_update(o.video_profile);
             let profile_changed = profile.is_some_and(|p| p != self.requested_video_profile);
@@ -8645,6 +8640,19 @@ impl Connection {
             if claimed || profile_changed {
                 self.refresh_effective_movie_mode();
             }
+        }
+        #[cfg(target_os = "linux")]
+        if greeter_view {
+            // Only video settings and the viewer's input toggle apply at GDM.
+            match o.disable_keyboard.enum_value_or_default() {
+                BoolOption::Yes => {
+                    self.disable_keyboard = true;
+                    self.revoke_remote_input_authorization();
+                }
+                BoolOption::No => self.disable_keyboard = false,
+                BoolOption::NotSet => {}
+            }
+            return;
         }
         if let Ok(q) = o.lock_after_session_end.enum_value() {
             if q != BoolOption::NotSet {
