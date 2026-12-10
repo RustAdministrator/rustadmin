@@ -55,6 +55,32 @@ handles that timeout in the existing bounded retry window for established
 viewer sessions. Update the viewer, then check that the same window reconnects
 to GDM after logging out from Plasma.
 
+## Sign in to an existing locked Plasma session
+
+On AMD with GDM 50.3 and RustAdmin 2.1.0.311, GDM's local Switch User path
+started a physical Wayland greeter while the existing Plasma desktop stayed
+locked and running. The active `seat0` session changed from Plasma `340` on
+`tty2` to GDM `c5` on `tty1`. Session `340` stayed online, its `plasmashell`
+process kept the same PID, and `DP-1` was on at the greeter.
+
+The host-side test called GDM's `CreateTransientDisplay` method while the
+locked Plasma desktop was the active local session.
+
+```sh
+busctl --system --timeout=8s call org.gnome.DisplayManager \
+  /org/gnome/DisplayManager/LocalDisplayFactory \
+  org.gnome.DisplayManager.LocalDisplayFactory CreateTransientDisplay
+```
+
+GDM owns the password prompt and can reactivate an existing session for that
+account after authentication. [GDM session handoff](https://github.com/GNOME/gdm/blob/50.3/daemon/gdm-manager.c#L533)
+
+Complete the round-trip test by connecting with RustAdmin, signing in as the
+same user at the greeter, and checking that session `340` becomes active and
+unlocked. The existing Plasma process should survive and the viewer should
+resume on `DP-1`. The switch to GDM is verified. Returning to the existing
+desktop through the viewer is pending.
+
 ## PNG companion trial history
 
 Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)
