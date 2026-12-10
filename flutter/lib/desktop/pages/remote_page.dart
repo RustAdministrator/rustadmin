@@ -236,9 +236,7 @@ class _RemotePageState extends State<RemotePage>
     // The web client has no native playout clock to tell.
     if (isWeb) return;
     final views = WidgetsBinding.instance.platformDispatcher.views;
-    _refreshRateReporter.update(
-      views.isEmpty ? null : views.first.display.refreshRate,
-    );
+    _refreshRateReporter.updateFromView(views.firstOrNull);
   }
 
   @override

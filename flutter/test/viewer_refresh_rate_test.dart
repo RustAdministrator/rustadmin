@@ -1,5 +1,23 @@
+import 'dart:ui' show Display, FlutterView;
+
 import 'package:flutter_hbb/utils/viewer_refresh_rate.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _ViewerDisplay extends Fake implements Display {
+  _ViewerDisplay(this.refreshRate);
+
+  @override
+  final double refreshRate;
+}
+
+class _ViewerView extends Fake implements FlutterView {
+  _ViewerView(this._readDisplay);
+
+  final Display Function() _readDisplay;
+
+  @override
+  Display get display => _readDisplay();
+}
 
 void main() {
   test('refresh rate is passed in thousandths of a hertz', () {
@@ -28,4 +46,24 @@ void main() {
     reporter.update(null);
     expect(reported, [60000, 144000, 0]);
   });
+
+  test(
+    'a missing view display reports unknown until it is available again',
+    () {
+      final reported = <int>[];
+      final reporter = ViewerRefreshRateReporter(reported.add);
+      Display? display = _ViewerDisplay(144);
+      final view = _ViewerView(() => display!);
+
+      reporter.updateFromView(view);
+      display = null;
+      reporter.updateFromView(view);
+      reporter.updateFromView(_ViewerView(() => throw AssertionError()));
+      reporter.updateFromView(null);
+      display = _ViewerDisplay(60);
+      reporter.updateFromView(view);
+
+      expect(reported, [144000, 0, 60000]);
+    },
+  );
 }

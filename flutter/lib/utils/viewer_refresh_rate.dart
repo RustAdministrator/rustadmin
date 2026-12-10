@@ -1,3 +1,5 @@
+import 'dart:ui' show FlutterView;
+
 /// The refresh rate of the viewer's screen for the native side, in thousandths
 /// of a hertz. Zero means "not known": the platform reported nothing usable.
 int viewerRefreshMillihz(double? hertz) {
@@ -14,6 +16,18 @@ class ViewerRefreshRateReporter {
 
   final void Function(int millihz) _report;
   int? _last;
+
+  void updateFromView(FlutterView? view) {
+    double? hertz;
+    try {
+      hertz = view?.display.refreshRate;
+    } on AssertionError {
+      // Debug builds assert if the view's display ID is missing after a monitor change.
+    } on TypeError {
+      // Release builds null-check the same display lookup.
+    }
+    update(hertz);
+  }
 
   void update(double? hertz) {
     final millihz = viewerRefreshMillihz(hertz);
