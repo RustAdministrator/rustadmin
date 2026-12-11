@@ -4240,6 +4240,15 @@ impl LoginConfigHandler {
         if view_only && self.get_toggle_option("show-my-cursor") {
             msg.show_my_cursor = BoolOption::Yes.into();
         }
+        // A phone or tablet opens its keyboard when the user selects a text field on the
+        // remote device (the app's option, off by default): ask the host where the focus is.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if !view_only
+            && self.conn_type.eq(&ConnType::DEFAULT_CONN)
+            && LocalConfig::get_option(keys::OPTION_SHOW_KEYBOARD_FOR_TEXT_FIELD) == "Y"
+        {
+            msg.follow_text_input_focus = BoolOption::Yes.into();
+        }
         if self.get_toggle_option("follow-remote-cursor") {
             msg.follow_remote_cursor = BoolOption::Yes.into();
         }

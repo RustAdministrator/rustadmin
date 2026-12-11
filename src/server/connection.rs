@@ -2049,6 +2049,9 @@ pub struct Connection {
     requested_video_profile: VideoProfile,
     shared_video_intent: SharedVideoIntent,
     video_suspended: bool,
+    // A phone viewer opens its keyboard for a text field: it asked to hear where the focus is.
+    follow_text_input_focus: bool,
+    text_input_focus: super::text_input_focus::TextInputFocusFollower,
     effective_movie_mode: EffectiveMovieMode,
     server_audit_conn: String,
     server_audit_file: String,
@@ -2423,6 +2426,8 @@ impl Connection {
             requested_video_profile: VideoProfile::Standard,
             shared_video_intent: SharedVideoIntent::default(),
             video_suspended: false,
+            follow_text_input_focus: false,
+            text_input_focus: Default::default(),
             effective_movie_mode: EffectiveMovieMode::Off,
             server_audit_conn: "".to_owned(),
             server_audit_file: "".to_owned(),
@@ -2575,6 +2580,8 @@ impl Connection {
             std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned, input_pause));
         }
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
+        let mut text_input_focus_timer =
+            crate::rustdesk_interval(time::interval(super::text_input_focus::SAMPLE_INTERVAL));
         let mut video_delivery_timer =
             crate::rustdesk_interval(time::interval(VIDEO_DELIVERY_TICK_INTERVAL));
         let mut quic_admission_sample_at = Instant::now();
@@ -3165,6 +3172,9 @@ impl Connection {
                         conn.sample_quic_video_admission(now);
                         quic_admission_sample_at = now;
                     }
+                }
+                _ = text_input_focus_timer.tick(), if conn.follow_text_input_focus => {
+                    conn.send_text_input_focus_if_due().await;
                 }
                 _ = second_timer.tick() => {
                     if send_timeout_ms != steady_timeout_ms
@@ -6753,6 +6763,12 @@ impl Connection {
                         }
                         return true;
                     }
+                    if self.follow_text_input_focus
+                        && decision == RemoteInputDecision::Control
+                        && me.mask & crate::input::MOUSE_TYPE_MASK == crate::input::MOUSE_TYPE_UP
+                    {
+                        self.text_input_focus.clicked(std::time::Instant::now());
+                    }
                     #[cfg(any(target_os = "android", target_os = "ios"))]
                     if decision == RemoteInputDecision::Control {
                         if let Err(e) =
@@ -8619,6 +8635,26 @@ impl Connection {
         log::info!("#{} monitor video suspended={suspended}", self.inner.id());
     }
 
+    /// Tells a session that follows the focus whether a text field has it: on a change, and
+    /// once after each of its clicks.
+    async fn send_text_input_focus_if_due(&mut self) {
+        if !self.authorized || self.current_conn_type() != AuthConnType::Remote {
+            return;
+        }
+        let state = super::text_input_focus::probe();
+        let Some(editable) = self.text_input_focus.next(state, std::time::Instant::now()) else {
+            return;
+        };
+        let mut misc = Misc::new();
+        misc.set_text_input_focus(TextInputFocus {
+            editable,
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        self.send(msg).await;
+    }
+
     async fn update_options(&mut self, o: &OptionMessage, at_login: bool) {
         log::info!("Option update: {:?}", o);
         let kind = self.current_conn_type();
@@ -8631,6 +8667,16 @@ impl Connection {
             if let Ok(suspended) = o.video_suspended.enum_value() {
                 if suspended != BoolOption::NotSet {
                     self.set_video_suspended(suspended == BoolOption::Yes);
+                }
+            }
+            if let Ok(follow) = o.follow_text_input_focus.enum_value() {
+                if follow != BoolOption::NotSet {
+                    let follow = follow == BoolOption::Yes;
+                    if follow != self.follow_text_input_focus {
+                        log::info!("#{} follow text input focus: {}", id, follow);
+                        self.follow_text_input_focus = follow;
+                        self.text_input_focus = Default::default();
+                    }
                 }
             }
         }

@@ -202,6 +202,9 @@ class FfiModel with ChangeNotifier {
 
   final codecCapabilitiesGeneration = ValueNotifier<int>(0);
   final sharedViewers = SharedViewersModel();
+  // The mobile remote page opens the keyboard when the host reports that a text field it
+  // has just clicked has the focus.
+  void Function(bool editable)? onRemoteTextInputFocus;
 
   @override
   void dispose() {
@@ -555,6 +558,8 @@ class FfiModel with ChangeNotifier {
       parent.target?.displayRenderStates.apply(event);
     } else if (event is SharedViewersSessionEvent) {
       parent.target?.ffiModel.sharedViewers.apply(event);
+    } else if (event is TextInputFocusSessionEvent) {
+      parent.target?.ffiModel.onRemoteTextInputFocus?.call(event.editable);
     } else if (event is ClipboardSessionEvent) {
       if (isIOS) {
         unawaited(ForegroundClipboardSync.instance.applyRemoteText(event.content));

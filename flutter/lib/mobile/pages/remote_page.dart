@@ -42,6 +42,7 @@ import '../mobile_session_reconnect_controller.dart';
 import '../mobile_modifier_state.dart';
 import '../mobile_viewport.dart';
 import '../android_remote_keyboard.dart';
+import '../remote_text_field_keyboard.dart';
 import '../widgets/custom_image_quality_widget.dart';
 import '../widgets/dialog.dart';
 
@@ -218,6 +219,7 @@ class _RemotePageState extends State<RemotePage>
       );
     }
     _keyboardInputModes.addListener(_onKeyboardInputModeChanged);
+    gFFI.ffiModel.onRemoteTextInputFocus = _onRemoteTextInputFocus;
     _reconnectController = MobileSessionReconnectController(
       resetSession: ({required closeSession}) =>
           gFFI.resetSessionForReconnect(closeSession: closeSession),
@@ -412,6 +414,9 @@ class _RemotePageState extends State<RemotePage>
       _qualityMonitorBlockedRect = null;
     }
     _keyboardInputModes.removeListener(_onKeyboardInputModeChanged);
+    if (gFFI.ffiModel.onRemoteTextInputFocus == _onRemoteTextInputFocus) {
+      gFFI.ffiModel.onRemoteTextInputFocus = null;
+    }
     _reconnectController.dispose();
     _textController.removeListener(_handleSoftKeyboardEditingValue);
     WidgetsBinding.instance.removeObserver(this);
@@ -731,6 +736,27 @@ class _RemotePageState extends State<RemotePage>
       if (!mounted || !_showEdit || !_mobileFocusNode.hasFocus) return;
       unawaited(SystemChannels.textInput.invokeMethod<void>('TextInput.show'));
     });
+  }
+
+  // The host reports where its focus is (the option to open the keyboard for a remote text
+  // field asked it to). Open the keyboard when the user has just touched a text field.
+  void _onRemoteTextInputFocus(bool editable) {
+    if (!mounted) return;
+    final lastTouch = gFFI.inputModel.lastRemotePointerDown;
+    if (!shouldOpenKeyboardForRemoteTextField(
+      enabled:
+          bind.mainGetLocalOption(key: kOptionShowKeyboardForTextField) == 'Y',
+      editable: editable,
+      keyboardVisible: keyboardVisibilityController.isVisible && _showEdit,
+      canType: gFFI.ffiModel.keyboard &&
+          !gFFI.ffiModel.viewOnly &&
+          _keyboardInputModes.canDispatch,
+      sinceLastTouch:
+          lastTouch == null ? null : DateTime.now().difference(lastTouch),
+    )) {
+      return;
+    }
+    openKeyboard();
   }
 
   void openKeyboard() {
