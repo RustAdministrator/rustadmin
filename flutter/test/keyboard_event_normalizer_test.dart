@@ -216,6 +216,11 @@ void main() {
     ]) {
       expect(toolbar.click(name), hasLength(2), reason: name);
     }
+    // The panel's Caps Lock is the keyboard's own key, with the legacy name the native
+    // side knows for hosts without HID input.
+    final caps = toolbar.click('VK_CAPITAL').first as PhysicalKeyboardIntent;
+    expect(caps.key, const HidKey(0x07, 0x39));
+    expect(caps.legacyFallbackName, 'VK_CAPITAL');
     final cancel = toolbar.click('VK_CANCEL').first as PhysicalKeyboardIntent;
     expect(
       cancel.key,

@@ -1610,6 +1610,21 @@ class MobileRemoteKeyHelpTools extends StatelessWidget {
             _button(context, 'Break', () => onKeyPressed('VK_CANCEL')),
           ],
         ),
+      // Caps Lock toggles the lock on the remote computer, as a press on its own keyboard
+      // does. Text from the phone keyboard keeps the case it was typed in.
+      if (moreKeysActive && showWindowsLinuxKeys)
+        (
+          'locks',
+          [
+            _button(
+              context,
+              'CapsLock',
+              () => onKeyPressed('VK_CAPITAL'),
+              icon: Icons.keyboard_capslock,
+            ),
+            _button(context, 'ScrollLock', () => onKeyPressed('VK_SCROLL')),
+          ],
+        ),
       (
         'other',
         [
@@ -1617,8 +1632,6 @@ class MobileRemoteKeyHelpTools extends StatelessWidget {
           if (moreKeysActive) ...[
             if (showWindowsLinuxKeys)
               _button(context, 'PrtScr', () => onKeyPressed('VK_SNAPSHOT')),
-            if (showWindowsLinuxKeys)
-              _button(context, 'ScrollLock', () => onKeyPressed('VK_SCROLL')),
             if (showWindowsLinuxKeys)
               _button(context, 'Menu', () => onKeyPressed('Apps')),
             _button(
