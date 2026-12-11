@@ -900,6 +900,7 @@ void wrongPasswordDialog(SessionID sessionId,
 
     return CustomAlertDialog(
         mobilePresentation: useMobileModalDesign,
+        mobileDecision: true,
         preferredContentWidth: credentialDialogWidth(context),
         title: null,
         content: msgboxContent(type, title, text),
@@ -1135,15 +1136,18 @@ _connectDialog(
     return CustomAlertDialog(
       mobilePresentation: useMobileModalDesign,
       preferredContentWidth: credentialDialogWidth(context),
-      title: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.password_rounded, color: MyTheme.accent),
-          Flexible(
-            child: Text(translate('Password Required')).paddingOnly(left: 10),
-          ),
-        ],
-      ),
+      title: useMobileModalDesign
+          ? Text(translate('Password Required'))
+          : Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.password_rounded, color: MyTheme.accent),
+                Flexible(
+                  child: Text(translate('Password Required'))
+                      .paddingOnly(left: 10),
+                ),
+              ],
+            ),
       content: Column(mainAxisSize: MainAxisSize.min, children: [
         osAccountWidget(),
         osUsernameController == null || passwordController == null
@@ -1177,6 +1181,7 @@ void showWaitUacDialog(
       tag: '$sessionId-wait-uac',
       (setState, close, context) => CustomAlertDialog(
             mobilePresentation: useMobileModalDesign,
+            mobileDecision: true,
             title: null,
             content: msgboxContent(type, 'Wait', 'wait_accept_uac_tip'),
             actions: [
@@ -1381,6 +1386,7 @@ void showOnBlockDialog(
 
     return CustomAlertDialog(
       mobilePresentation: useMobileModalDesign,
+      mobileDecision: true,
       title: null,
       content: msgboxContent(type, title,
           "${translate(text)}${type.contains('uac') ? '\n' : '\n\n'}${translate('request_elevation_tip')}"),
@@ -1404,6 +1410,7 @@ void showElevationError(SessionID sessionId, String type, String title,
 
     return CustomAlertDialog(
       mobilePresentation: useMobileModalDesign,
+      mobileDecision: true,
       title: null,
       content: msgboxContent(type, title, text),
       actions: [
@@ -1428,6 +1435,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
 
     return CustomAlertDialog(
       mobilePresentation: useMobileModalDesign,
+      mobileDecision: true,
       title: null,
       content: msgboxContent(type, title, text),
       actions: [
@@ -1443,12 +1451,16 @@ void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
   final res = await dialogManager
       .show<bool>((setState, close, context) => CustomAlertDialog(
             mobilePresentation: useMobileModalDesign,
-            title: Row(children: [
-              Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
-              Flexible(
-                  child: Text(translate("Restart remote device"))
-                      .paddingOnly(left: 10)),
-            ]),
+            mobileDecision: true,
+            mobileDestructive: true,
+            title: useMobileModalDesign
+                ? Text(translate("Restart remote device"))
+                : Row(children: [
+                    Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
+                    Flexible(
+                        child: Text(translate("Restart remote device"))
+                            .paddingOnly(left: 10)),
+                  ]),
             content: Text(
                 "${translate('Are you sure you want to restart')} \n${pi.username}@${pi.hostname}($id) ?"),
             actions: [
@@ -1503,13 +1515,16 @@ showSetOSPassword(
 
     return CustomAlertDialog(
       mobilePresentation: useMobileModalDesign,
-      title: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.password_rounded, color: MyTheme.accent),
-          Flexible(child: Text(translate('OS Password')).paddingOnly(left: 10)),
-        ],
-      ),
+      title: useMobileModalDesign
+          ? Text(translate('OS Password'))
+          : Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.password_rounded, color: MyTheme.accent),
+                Flexible(
+                    child: Text(translate('OS Password')).paddingOnly(left: 10)),
+              ],
+            ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1594,13 +1609,16 @@ showSetOSAccount(
 
     return CustomAlertDialog(
       mobilePresentation: useMobileModalDesign,
-      title: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.password_rounded, color: MyTheme.accent),
-          Flexible(child: Text(translate('OS Account')).paddingOnly(left: 10)),
-        ],
-      ),
+      title: useMobileModalDesign
+          ? Text(translate('OS Account'))
+          : Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.password_rounded, color: MyTheme.accent),
+                Flexible(
+                    child: Text(translate('OS Account')).paddingOnly(left: 10)),
+              ],
+            ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1936,6 +1954,7 @@ void showConfirmSwitchSidesDialog(
 
     return CustomAlertDialog(
       mobilePresentation: useMobileModalDesign,
+      mobileDecision: true,
       content: msgboxContent('info', 'Switch Sides',
           'Please confirm if you want to share your desktop?'),
       actions: [

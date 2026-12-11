@@ -1164,6 +1164,8 @@ class FfiModel with ChangeNotifier {
           child: Center(
             child: CustomAlertDialog(
               mobilePresentation: useMobileModalDesign,
+              mobileDecision: true,
+              mobileDestructive: true,
               title: null,
               content: msgboxContent(type, title, text),
               actions: [
@@ -1765,6 +1767,7 @@ class FfiModel with ChangeNotifier {
 
       return CustomAlertDialog(
         mobilePresentation: useMobileModalDesign,
+        mobileDecision: true,
         title: null,
         content: msgboxContent(type, title, text2),
         actions: [

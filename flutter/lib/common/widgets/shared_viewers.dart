@@ -116,6 +116,8 @@ class _ViewerDisconnect {
             final confirm = canDisconnect ? () => close(true) : null;
             return CustomAlertDialog(
               mobilePresentation: true,
+              mobileDecision: true,
+              mobileDestructive: true,
               title: Text(title),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -217,33 +219,46 @@ Future<void> showSharedViewersDialog(FFI ffi) async {
             }
           }
 
+          Widget viewerRow(SharedViewerValue viewer, String name) {
+            final current = viewer.id == selfId;
+            final leading = Icon(
+              current ? Icons.person_outline : Icons.computer_outlined,
+            );
+            final subtitle = current
+                ? Text(translate('This connection'))
+                : null;
+            final confirmation = translate(
+              'Disconnect {}?',
+            ).replaceFirst('{}', name);
+            final trailing = canDisconnect && !current
+                ? IconButton(
+                    icon: const Icon(Icons.person_remove_outlined),
+                    tooltip: confirmation,
+                    onPressed: () => disconnect(confirmation, viewer.id),
+                  )
+                : null;
+            if (mobile) {
+              return MobileMenuRow(
+                key: ValueKey(viewer.id),
+                leading: leading,
+                title: Text(name),
+                subtitle: subtitle,
+                trailing: trailing,
+              );
+            }
+            return ListTile(
+              key: ValueKey(viewer.id),
+              contentPadding: EdgeInsets.zero,
+              leading: leading,
+              title: Text(name),
+              subtitle: subtitle,
+              trailing: trailing,
+            );
+          }
+
           final rows = [
             for (final (viewer, label) in labeledSharedViewers(viewers))
-              ListTile(
-                key: ValueKey(viewer.id),
-                contentPadding: mobile ? null : EdgeInsets.zero,
-                leading: Icon(
-                  viewer.id == selfId
-                      ? Icons.person_outline
-                      : Icons.computer_outlined,
-                ),
-                title: Text(label),
-                subtitle: viewer.id == selfId
-                    ? Text(translate('This connection'))
-                    : null,
-                trailing: canDisconnect && viewer.id != selfId
-                    ? IconButton(
-                        icon: const Icon(Icons.person_remove_outlined),
-                        tooltip: translate(
-                          'Disconnect {}?',
-                        ).replaceFirst('{}', label),
-                        onPressed: () => disconnect(
-                          translate('Disconnect {}?').replaceFirst('{}', label),
-                          viewer.id,
-                        ),
-                      )
-                    : null,
-              ),
+              viewerRow(viewer, label),
           ];
           void disconnectOthers() =>
               disconnect(translate('Disconnect all other viewers?'));
@@ -257,16 +272,11 @@ Future<void> showSharedViewersDialog(FFI ffi) async {
                   MobileMenuGroup(children: rows),
                   if (canDisconnect) ...[
                     const SizedBox(height: 8),
-                    MobileMenuGroup(
-                      children: [
-                        ListTile(
-                          leading: const Icon(Icons.group_remove_outlined),
-                          title: Text(translate('Disconnect Other')),
-                          textColor: Theme.of(context).colorScheme.error,
-                          iconColor: Theme.of(context).colorScheme.error,
-                          onTap: disconnectOthers,
-                        ),
-                      ],
+                    MobileMenuRow(
+                      leading: const Icon(Icons.group_remove_outlined),
+                      title: Text(translate('Disconnect Other')),
+                      destructive: true,
+                      onTap: disconnectOthers,
                     ),
                   ],
                 ],

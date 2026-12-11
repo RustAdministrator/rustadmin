@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_session_controls.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/mobile/mobile_viewport.dart';
 import 'package:flutter_hbb/prototyping/mobile_remote_lab_page.dart';
 import 'package:flutter_hbb/prototyping/mobile_remote_lab_revision.dart';
@@ -121,7 +121,7 @@ void main() {
 
   test('reports the composed RustAdmin release version', () {
     expect(mobileRemoteLabVersion, '2.0.5.011');
-    expect(mobileRemoteLabRevisionLabel, '2.0.5.011 · Lab r23');
+    expect(mobileRemoteLabRevisionLabel, '2.0.5.011 · Lab r24');
   });
 
   test('calculates native-texture fit, zoom, and no-overscan bounds', () {
@@ -303,10 +303,12 @@ void main() {
 
     await tester.tap(find.byTooltip('Display and session options'));
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(
-      of: find.byKey(const Key('mobile-lab-bottom-panel')),
-      matching: find.widgetWithText(InkWell, '3'),
-    ));
+    await tester.tap(
+      find.ancestor(
+        of: find.text('3'),
+        matching: find.byType(MobileMenuRow),
+      ),
+    );
     await tester.pumpAndSettle();
 
     expect(
@@ -528,7 +530,12 @@ void main() {
 
     await tester.tap(find.byTooltip('Display and session options'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(InkWell, 'All'));
+    await tester.tap(
+      find.ancestor(
+        of: find.text('All'),
+        matching: find.byType(MobileMenuRow),
+      ),
+    );
     await tester.pumpAndSettle();
     await tester.sendEventToBinding(mouse.hover(tester.getCenter(canvas)));
     await tester.sendEventToBinding(mouse.scroll(const Offset(0, 1000000)));
@@ -802,12 +809,23 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('mobile-remote-options-open-codec')));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('AV1 SW'));
+    expect(
+      find.ancestor(
+        of: find.text('Auto'),
+        matching: find.byType(MobileMenuRow),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(
+        of: find.text('AV1 Auto'),
+        matching: find.byType(MobileMenuRow),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('AV1 SW'), findsOneWidget);
     expect(find.text('AV1 HW'), findsOneWidget);
-    final values = tester.widgetList<RadioListTile<String>>(
-      find.byType(RadioListTile<String>),
-    ).map((radio) => radio.value);
-    expect(values, containsAll(['av1', 'av1-hw', 'av1-sw']));
     expect(tester.takeException(), isNull);
   });
 
@@ -875,10 +893,13 @@ void main() {
     await tester.tap(find.byKey(const Key('mobile-remote-options-back')));
     await tester.pumpAndSettle();
 
-    await tester.tap(
-      find.byKey(const Key('mobile-remote-options-open-quality-monitor')),
+    final qualityMonitor = find.byKey(
+      const Key('mobile-remote-options-open-quality-monitor'),
     );
+    await tester.ensureVisible(qualityMonitor);
+    await tester.tap(qualityMonitor);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Disabled'));
     expect(find.text('Disabled'), findsOneWidget);
     expect(find.text('Quality monitor details'), findsOneWidget);
     expect(find.text('Basic'), findsOneWidget);
@@ -1127,7 +1148,8 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('FPS mode'), findsOneWidget);
-    expect(find.byType(SegmentedButton<String>), findsOneWidget);
+    expect(find.text('Adaptive'), findsOneWidget);
+    expect(find.text('Fixed'), findsOneWidget);
 
     final balanced = find.text('Balanced');
     await tester.ensureVisible(balanced);

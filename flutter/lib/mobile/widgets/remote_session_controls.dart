@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/cupertino.dart' show CupertinoColors, CupertinoSwitch;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -473,12 +474,9 @@ class _MobileOverlayAppearanceControlsState
         ),
         if (widget.hideToolbarWithKeyboardLabel != null &&
             widget.onHideToolbarWithKeyboardChanged != null)
-          CheckboxListTile(
+          mobileRemoteToggleTile(
             key: const Key('mobile-toolbar-hide-with-keyboard'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
             value: _hideToolbarWithKeyboard,
-            title: Text(widget.hideToolbarWithKeyboardLabel!),
             onChanged: widget.hideToolbarWithKeyboardEnabled
                 ? (value) {
                     if (value == null) return;
@@ -486,6 +484,7 @@ class _MobileOverlayAppearanceControlsState
                     widget.onHideToolbarWithKeyboardChanged!(value);
                   }
                 : null,
+            title: Text(widget.hideToolbarWithKeyboardLabel!),
           ),
         const Divider(),
         Text(
@@ -1781,8 +1780,7 @@ Future<void> showMobileRemotePopupMenu(
             groups.add(<Widget>[]);
           }
           groups.last.add(
-            ListTile(
-              minVerticalPadding: 8,
+            MobileMenuRow(
               title: item.child,
               enabled: item.onPressed != null,
               onTap: item.onPressed == null ? null : () => close(index),
@@ -1885,6 +1883,28 @@ class MobileRemoteToggleItem {
   final bool commitSelection;
 }
 
+Widget mobileRemoteChoiceAffordance(
+  BuildContext context, {
+  required bool selected,
+}) {
+  if (mobileMenuUsesCupertino(context)) {
+    return selected
+        ? Icon(
+            Icons.check,
+            size: 21,
+            color: CupertinoColors.systemBlue.resolveFrom(context),
+          )
+        : const SizedBox(width: 21);
+  }
+  return Icon(
+    selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+    size: 22,
+    color: selected
+        ? Theme.of(context).colorScheme.primary
+        : Theme.of(context).colorScheme.onSurfaceVariant,
+  );
+}
+
 Widget mobileRemoteToggleTile({
   Key? key,
   required bool value,
@@ -1892,14 +1912,25 @@ Widget mobileRemoteToggleTile({
   required Widget title,
 }) {
   if (useMobileModalDesign) {
-    return SwitchListTile.adaptive(
-      key: key,
-      contentPadding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      value: value,
-      onChanged: onChanged,
-      title: title,
-      controlAffinity: ListTileControlAffinity.trailing,
+    return Builder(
+      builder: (context) {
+        final toggle = mobileMenuUsesCupertino(context)
+            ? CupertinoSwitch(
+                value: value,
+                onChanged: onChanged == null ? null : (next) => onChanged(next),
+              )
+            : Switch(
+                value: value,
+                onChanged: onChanged == null ? null : (next) => onChanged(next),
+              );
+        return MobileMenuRow(
+          key: key,
+          title: title,
+          trailing: toggle,
+          enabled: onChanged != null,
+          onTap: onChanged == null ? null : () => onChanged(!value),
+        );
+      },
     );
   }
   return CheckboxListTile(
@@ -2011,9 +2042,7 @@ class _MobileRemoteActionsContentState
           section.content!
         else
           for (final action in section.actions)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              visualDensity: VisualDensity.compact,
+            MobileMenuRow(
               title: action.child,
               onTap: action.onPressed,
             ),
@@ -2024,17 +2053,10 @@ class _MobileRemoteActionsContentState
         children: [
           Row(
             children: [
-              IconButton(
+              MobileMenuBackButton(
                 key: const Key('mobile-remote-actions-back'),
-                tooltip: 'Back to actions',
-                style: IconButton.styleFrom(
-                  backgroundColor: Theme.of(
-                    context,
-                  ).colorScheme.surfaceContainerHighest,
-                  shape: const CircleBorder(),
-                ),
+                label: 'Back to actions',
                 onPressed: () => setState(() => _sectionId = null),
-                icon: const Icon(Icons.arrow_back),
               ),
               const SizedBox(width: 8),
               Expanded(child: section.title),
@@ -2049,37 +2071,29 @@ class _MobileRemoteActionsContentState
     final rows = <Widget>[
       for (final section in widget.primarySections)
         if (section.actions.isNotEmpty || section.content != null)
-          ListTile(
+          MobileMenuRow(
             key: Key('mobile-remote-actions-open-${section.id}'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
             title: section.title,
             trailing: const Icon(Icons.chevron_right),
             onTap: () => setState(() => _sectionId = section.id),
           ),
       for (final item in widget.navigationItems)
-        ListTile(
+        MobileMenuRow(
           key: Key('mobile-remote-actions-open-${item.id}'),
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
           title: item.child,
           trailing: const Icon(Icons.chevron_right),
           onTap: item.onPressed,
         ),
       for (final section in widget.sections)
         if (section.actions.isNotEmpty || section.content != null)
-          ListTile(
+          MobileMenuRow(
             key: Key('mobile-remote-actions-open-${section.id}'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
             title: section.title,
             trailing: const Icon(Icons.chevron_right),
             onTap: () => setState(() => _sectionId = section.id),
           ),
       for (final action in widget.actions)
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
+        MobileMenuRow(
           title: action.child,
           onTap: action.onPressed,
         ),
@@ -2172,6 +2186,41 @@ class _MobileRemoteKeyboardSettingsContentState
 
   @override
   Widget build(BuildContext context) {
+    Widget choiceRow(
+      MobileRemoteRadioItem item,
+      String selected,
+      ValueChanged<String> onSelect,
+    ) {
+      final enabled = item.onChanged != null;
+      return MobileMenuRow(
+        title: item.child,
+        enabled: enabled,
+        selected: item.value == selected,
+        trailing: mobileRemoteChoiceAffordance(
+          context,
+          selected: item.value == selected,
+        ),
+        onTap: enabled ? () => onSelect(item.value) : null,
+      );
+    }
+
+    void selectMode(String value) {
+      final item = widget.modes.firstWhere(
+        (candidate) => candidate.value == value,
+      );
+      item.onChanged?.call(value);
+      if (item.commitSelection && item.onChanged != null) {
+        setState(() => _mode = value);
+      }
+    }
+
+    void selectInputMode(String value) {
+      final item = widget.inputModes.firstWhere(
+        (candidate) => candidate.value == value,
+      );
+      item.onChanged?.call(value);
+    }
+
     return Column(
       key: const Key('mobile-remote-keyboard-settings'),
       mainAxisSize: MainAxisSize.min,
@@ -2185,25 +2234,16 @@ class _MobileRemoteKeyboardSettingsContentState
           RadioGroup<String>(
             groupValue: _mode,
             onChanged: (value) {
-              if (value == null) return;
-              final item = widget.modes.firstWhere(
-                (candidate) => candidate.value == value,
-              );
-              item.onChanged?.call(value);
-              if (item.commitSelection && item.onChanged != null) {
-                setState(() => _mode = value);
-              }
+              if (value != null) selectMode(value);
             },
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 for (final item in widget.modes)
-                  RadioListTile<String>(
-                    contentPadding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    value: item.value,
-                    enabled: item.onChanged != null,
-                    title: item.child,
+                  choiceRow(
+                    item,
+                    _mode,
+                    selectMode,
                   ),
               ],
             ),
@@ -2218,22 +2258,16 @@ class _MobileRemoteKeyboardSettingsContentState
           RadioGroup<String>(
             groupValue: widget.inputMode,
             onChanged: (value) {
-              if (value == null) return;
-              final item = widget.inputModes.firstWhere(
-                (candidate) => candidate.value == value,
-              );
-              item.onChanged?.call(value);
+              if (value != null) selectInputMode(value);
             },
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 for (final item in widget.inputModes)
-                  RadioListTile<String>(
-                    contentPadding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    value: item.value,
-                    enabled: item.onChanged != null,
-                    title: item.child,
+                  choiceRow(
+                    item,
+                    widget.inputMode!,
+                    selectInputMode,
                   ),
               ],
             ),
@@ -2260,9 +2294,7 @@ class _MobileRemoteKeyboardSettingsContentState
           ),
         ],
         for (final action in widget.actions)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
+          MobileMenuRow(
             title: action.child,
             trailing: const Icon(Icons.chevron_right),
             onTap: action.onPressed,
@@ -2354,18 +2386,7 @@ class _MobileRemoteOptionsContentState
   }
 
   Widget _navigationChevron() {
-    return const SizedBox(
-      width: 32,
-      height: 32,
-      child: Icon(Icons.chevron_right, size: 20),
-    );
-  }
-
-  Widget _rowTitle(BuildContext context, Widget child) {
-    return DefaultTextStyle.merge(
-      style: Theme.of(context).textTheme.bodyLarge,
-      child: child,
-    );
+    return const Icon(Icons.chevron_right, size: 22);
   }
 
   Widget _backHeader(BuildContext context, String title, VoidCallback onBack) {
@@ -2373,17 +2394,10 @@ class _MobileRemoteOptionsContentState
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         children: [
-          IconButton(
+          MobileMenuBackButton(
             key: const Key('mobile-remote-options-back'),
-            tooltip: 'Back to options',
-            style: IconButton.styleFrom(
-              backgroundColor: Theme.of(
-                context,
-              ).colorScheme.surfaceContainerHighest,
-              shape: const CircleBorder(),
-            ),
+            label: 'Back to options',
             onPressed: onBack,
-            icon: const Icon(Icons.arrow_back),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -2399,38 +2413,23 @@ class _MobileRemoteOptionsContentState
     required Widget title,
     required VoidCallback onTap,
   }) {
-    return ListTile(
+    return MobileMenuRow(
       key: key,
-      contentPadding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
-      title: _rowTitle(context, title),
+      title: title,
       trailing: _navigationChevron(),
       onTap: onTap,
     );
   }
 
   Widget _buildRoot(BuildContext context) {
-    final useGroups = useMobileModalDesign || Theme.of(context).useMaterial3;
-    final children = <Widget>[
-      if (widget.showTitle) ...[
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            widget.title,
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-        ),
-        const SizedBox(height: 8),
-      ],
-      ...widget.header,
-    ];
+    final groups = <List<Widget>>[[]];
 
     final addedSubmenus = <String>{};
     for (final section in widget.radioSections) {
       if (section.items.isEmpty && section.content == null) continue;
       final submenuId = section.resolvedSubmenuId;
       if (!addedSubmenus.add(submenuId)) continue;
-      children.add(
+      groups.last.add(
         _rootMenuItem(
           key: Key('mobile-remote-options-open-$submenuId'),
           title: section.heading ?? Text(section.id),
@@ -2439,19 +2438,17 @@ class _MobileRemoteOptionsContentState
       );
     }
     for (final action in widget.actions) {
-      children.add(
-        ListTile(
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          title: _rowTitle(context, action.child),
+      groups.last.add(
+        MobileMenuRow(
+          title: action.child,
           trailing: _navigationChevron(),
           onTap: action.onPressed,
         ),
       );
     }
     for (final toggle in widget.toggles) {
-      if (toggle.dividerBefore) children.add(const Divider());
-      children.add(
+      if (toggle.dividerBefore && groups.last.isNotEmpty) groups.add([]);
+      groups.last.add(
         mobileRemoteToggleTile(
           key: Key('mobile-remote-options-toggle-${toggle.id}'),
           value: toggle.commitSelection
@@ -2469,12 +2466,74 @@ class _MobileRemoteOptionsContentState
         ),
       );
     }
-    children.addAll(widget.footer);
-    return KeyedSubtree(
+    groups.last.addAll(widget.footer);
+    return Column(
       key: const Key('mobile-remote-options-root'),
-      child: useGroups
-          ? MobileMenuGroup(children: children)
-          : Column(mainAxisSize: MainAxisSize.min, children: children),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.showTitle)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
+            child: Text(
+              widget.title,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ),
+        ...widget.header,
+        for (var index = 0; index < groups.length; index++) ...[
+          if (index > 0) const SizedBox(height: 8),
+          MobileMenuGroup(children: groups[index]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildChoiceSection(
+    BuildContext context,
+    MobileRemoteRadioSection section,
+  ) {
+    final value = _radioValues[section.id] ?? section.value;
+    final ios = mobileMenuUsesCupertino(context);
+    void select(MobileRemoteRadioItem item) {
+      final onChanged = item.onChanged;
+      if (onChanged == null) return;
+      onChanged(item.value);
+      if (item.commitSelection) {
+        setState(() => _radioValues[section.id] = item.value);
+      }
+    }
+
+    return RadioGroup<String>(
+      groupValue: value,
+      onChanged: (next) {
+        if (next != null) {
+          select(section.items.firstWhere((item) => item.value == next));
+        }
+      },
+      child: MobileMenuGroup(
+        children: [
+          for (final item in section.items)
+            MobileMenuRow(
+              title: item.child,
+              enabled: item.onChanged != null,
+              selected: item.value == value,
+              trailing: ios
+                  ? mobileRemoteChoiceAffordance(
+                      context,
+                      selected: item.value == value,
+                    )
+                  : SizedBox.square(
+                      dimension: 24,
+                      child: Radio<String>(
+                        value: item.value,
+                        enabled: item.onChanged != null,
+                      ),
+                    ),
+              onTap: item.onChanged == null ? null : () => select(item),
+            ),
+        ],
+      ),
     );
   }
 
@@ -2482,7 +2541,6 @@ class _MobileRemoteOptionsContentState
     BuildContext context,
     List<MobileRemoteRadioSection> sections,
   ) {
-    final useGroups = useMobileModalDesign || Theme.of(context).useMaterial3;
     final firstSection = sections.first;
     final children = <Widget>[
       _backHeader(
@@ -2494,9 +2552,9 @@ class _MobileRemoteOptionsContentState
       ),
       for (var index = 0; index < sections.length; index++) ...[
         if (index > 0) ...[
-          const Divider(),
-          Align(
-            alignment: Alignment.centerLeft,
+          const SizedBox(height: 12),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
             child: DefaultTextStyle.merge(
               style: Theme.of(context).textTheme.titleSmall,
               child: sections[index].heading ?? Text(sections[index].id),
@@ -2505,48 +2563,24 @@ class _MobileRemoteOptionsContentState
           const SizedBox(height: 4),
         ],
         if (sections[index].items.isNotEmpty)
-          RadioGroup<String>(
-            groupValue:
-                _radioValues[sections[index].id] ?? sections[index].value,
-            onChanged: (value) {
-              if (value == null) return;
-              final section = sections[index];
-              final item = section.items.firstWhere(
-                (candidate) => candidate.value == value,
-              );
-              item.onChanged?.call(value);
-              if (item.commitSelection && item.onChanged != null) {
-                setState(() => _radioValues[section.id] = value);
-              }
-            },
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final item in sections[index].items)
-                  RadioListTile<String>(
-                    contentPadding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    value: item.value,
-                    enabled: item.onChanged != null,
-                    title: item.child,
-                  ),
-              ],
-            ),
-          ),
+          _buildChoiceSection(context, sections[index]),
         if (sections[index].content != null) sections[index].content!,
         if (sections[index].selectionDetailsBuilder != null)
-          sections[index].selectionDetailsBuilder!(
-            _radioValues[sections[index].id] ?? sections[index].value,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
+            child: sections[index].selectionDetailsBuilder!(
+              _radioValues[sections[index].id] ?? sections[index].value,
+            ),
           ),
       ],
     ];
-    return KeyedSubtree(
+    return Column(
       key: Key(
         'mobile-remote-options-submenu-${firstSection.resolvedSubmenuId}',
       ),
-      child: useGroups
-          ? MobileMenuGroup(children: children)
-          : Column(mainAxisSize: MainAxisSize.min, children: children),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
     );
   }
 

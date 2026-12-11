@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/quality_monitor_settings.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/common/widgets/edge_thickness_control.dart';
 import 'package:flutter_hbb/mobile/mobile_modifier_state.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_session_controls.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/models/monitor_labels.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,14 +17,45 @@ bool readMobileToggleValue(WidgetTester tester, Finder finder) {
   final widget = tester.widget<Widget>(finder);
   if (widget is SwitchListTile) return widget.value;
   if (widget is CheckboxListTile) return widget.value ?? false;
+  if (widget is MobileMenuRow) {
+    final cupertino = find.descendant(
+      of: finder,
+      matching: find.byType(CupertinoSwitch),
+    );
+    if (cupertino.evaluate().isNotEmpty) {
+      return tester.widget<CupertinoSwitch>(cupertino).value;
+    }
+    final material = find.descendant(
+      of: finder,
+      matching: find.byType(Switch),
+    );
+    if (material.evaluate().isNotEmpty) {
+      return tester.widget<Switch>(material).value;
+    }
+  }
   throw StateError('Expected a mobile toggle widget');
 }
 
 Finder firstMobileToggleFinder(WidgetTester tester) {
   final switches = find.byType(SwitchListTile);
-  return switches.evaluate().isNotEmpty
-      ? switches
-      : find.byType(CheckboxListTile);
+  if (switches.evaluate().isNotEmpty) return switches;
+  final checkboxes = find.byType(CheckboxListTile);
+  if (checkboxes.evaluate().isNotEmpty) return checkboxes;
+  final cupertino = find.byType(CupertinoSwitch);
+  if (cupertino.evaluate().isNotEmpty) {
+    return find.ancestor(
+      of: cupertino.first,
+      matching: find.byType(MobileMenuRow),
+    );
+  }
+  final material = find.byType(Switch);
+  if (material.evaluate().isNotEmpty) {
+    return find.ancestor(
+      of: material.first,
+      matching: find.byType(MobileMenuRow),
+    );
+  }
+  throw StateError('Expected a mobile toggle widget');
 }
 
 void main() {
@@ -1607,13 +1640,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(CupertinoSwitch), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsNothing);
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.text('Show monitor toolbar'));
     await tester.pump();
     expect(changed, isTrue);
     expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      tester.widget<CupertinoSwitch>(find.byType(CupertinoSwitch)).value,
       isTrue,
     );
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
@@ -1641,13 +1674,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(CupertinoSwitch), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsNothing);
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.text('Physical key input'));
     await tester.pump();
     expect(changed, isTrue);
     expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      tester.widget<CupertinoSwitch>(find.byType(CupertinoSwitch)).value,
       isTrue,
     );
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));

@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
@@ -6,6 +7,53 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   const sheet = Key('mobile-menu-sheet');
   const close = Key('mobile-menu-sheet-close');
+
+  testWidgets(
+    'flat rows align with the title and use the sheet surface',
+    (tester) async {
+      const group = Key('rows');
+      tester.view.physicalSize = const Size(390, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MobileMenuSheet(
+            title: const Text('More actions'),
+            onClose: () {},
+            child: MobileMenuGroup(
+              key: group,
+              children: [
+                MobileMenuRow(title: const Text('Reset canvas'), onTap: () {}),
+                MobileMenuRow(title: const Text('Refresh'), onTap: () {}),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final title = tester.getTopLeft(find.text('More actions'));
+      expect(tester.getTopLeft(find.text('Reset canvas')).dx, title.dx);
+      expect(tester.getTopLeft(find.text('Refresh')).dx, title.dx);
+      expect(title.dx, mobileMenuInset);
+      expect(tester.widget<Material>(find.byKey(sheet)).elevation, 0);
+      expect(
+        find.descendant(of: find.byKey(group), matching: find.byType(Material)),
+        findsNothing,
+      );
+      final ios = mobileMenuUsesCupertino(tester.element(find.byKey(sheet)));
+      expect(
+        find.byType(CupertinoButton),
+        ios ? findsNWidgets(3) : findsNothing,
+      );
+      expect(find.byType(ListTile), ios ? findsNothing : findsNWidgets(2));
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
 
   testWidgets('menu sheet fits short content and is bounded in a wide window', (
     tester,
@@ -19,7 +67,7 @@ void main() {
           title: const Text('More actions'),
           onClose: () => closed = true,
           child: const MobileMenuGroup(
-            children: [ListTile(title: Text('Reset canvas'))],
+            children: [MobileMenuRow(title: Text('Reset canvas'))],
           ),
         ),
       ),
@@ -34,52 +82,57 @@ void main() {
     expect(closed, isTrue);
   });
 
-  testWidgets('large text and keyboard leave the sheet actions reachable', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(360, 440));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    const last = Key('last-action');
-    var selected = false;
-    await tester.pumpWidget(
-      MaterialApp(
-        builder: (context, child) => MobileSystemTextScaler(
-          scaler: const TextScaler.linear(2),
-          child: MediaQuery(
-            data: MediaQuery.of(context).copyWith(
-              viewInsets: const EdgeInsets.only(bottom: 150),
-              textScaler: TextScaler.noScaling,
-            ),
-            child: child!,
-          ),
-        ),
-        home: MobileMenuSheet(
-          title: const Text('Display and session options'),
-          onClose: () {},
-          child: MobileMenuGroup(
-            children: [
-              for (var index = 0; index < 8; index++)
-                ListTile(title: Text('Session action ${index + 1}')),
-              ListTile(
-                key: last,
-                title: const Text('Restore defaults'),
-                onTap: () => selected = true,
+  testWidgets(
+    'large text and keyboard leave the sheet actions reachable',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 440));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const last = Key('last-action');
+      var selected = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MobileSystemTextScaler(
+            scaler: const TextScaler.linear(2),
+            child: MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                viewInsets: const EdgeInsets.only(bottom: 150),
+                textScaler: TextScaler.noScaling,
               ),
-            ],
+              child: child!,
+            ),
+          ),
+          home: MobileMenuSheet(
+            title: const Text('Display and session options'),
+            onClose: () {},
+            child: MobileMenuGroup(
+              children: [
+                for (var index = 0; index < 8; index++)
+                  MobileMenuRow(title: Text('Session action ${index + 1}')),
+                MobileMenuRow(
+                  key: last,
+                  title: const Text('Restore defaults'),
+                  onTap: () => selected = true,
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    expect(tester.getBottomLeft(find.byKey(sheet)).dy, 290);
-    expect(find.byKey(close).hitTestable(), findsOneWidget);
-    final title = tester.element(find.text('Session action 1'));
-    expect(MediaQuery.textScalerOf(title).scale(16), 32);
-    await tester.ensureVisible(find.byKey(last));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(last));
-    expect(selected, isTrue);
-    expect(tester.takeException(), isNull);
-  });
+      expect(tester.getBottomLeft(find.byKey(sheet)).dy, 290);
+      expect(find.byKey(close).hitTestable(), findsOneWidget);
+      final title = tester.element(find.text('Session action 1'));
+      expect(MediaQuery.textScalerOf(title).scale(16), 32);
+      await tester.ensureVisible(find.byKey(last));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(last));
+      expect(selected, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
 }

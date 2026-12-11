@@ -1,3 +1,5 @@
+import 'package:flutter/cupertino.dart'
+    show CupertinoButton, CupertinoColors, CupertinoTheme;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -6,6 +8,11 @@ bool get useMobileModalDesign =>
     !kIsWeb &&
     (defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS);
+
+const double mobileMenuInset = 20;
+
+bool mobileMenuUsesCupertino(BuildContext context) =>
+    Theme.of(context).platform == TargetPlatform.iOS;
 
 /// Retains the system scaler for mobile surfaces that support it.
 class MobileSystemTextScaler extends InheritedWidget {
@@ -36,10 +43,28 @@ class MobileModalScope extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final inherited = Theme.of(context);
-    final colors = ColorScheme.fromSeed(
-      seedColor: inherited.colorScheme.secondary,
-      brightness: inherited.brightness,
-    );
+    final ios = mobileMenuUsesCupertino(context);
+    final dark = inherited.brightness == Brightness.dark;
+    final surface = ios
+        ? CupertinoColors.secondarySystemGroupedBackground.resolveFrom(context)
+        : (dark ? const Color(0xFF202124) : const Color(0xFFFAFAFA));
+    final separator = dark ? const Color(0xFF3D3E42) : const Color(0xFFE0E1E3);
+    final colors =
+        ColorScheme.fromSeed(
+          seedColor: inherited.colorScheme.secondary,
+          brightness: inherited.brightness,
+        ).copyWith(
+          primary: ios ? CupertinoColors.systemBlue.resolveFrom(context) : null,
+          error: ios ? CupertinoColors.systemRed.resolveFrom(context) : null,
+          surface: surface,
+          surfaceTint: Colors.transparent,
+          surfaceContainerLowest: surface,
+          surfaceContainerLow: surface,
+          surfaceContainer: surface,
+          surfaceContainerHigh: surface,
+          surfaceContainerHighest: surface,
+          outlineVariant: separator,
+        );
     final theme = ThemeData.from(colorScheme: colors, useMaterial3: true)
         .copyWith(
           extensions: inherited.extensions.values,
@@ -47,8 +72,12 @@ class MobileModalScope extends StatelessWidget {
           materialTapTargetSize: MaterialTapTargetSize.padded,
           listTileTheme: const ListTileThemeData(
             minTileHeight: 48,
-            contentPadding: EdgeInsets.symmetric(horizontal: 16),
+            minVerticalPadding: 8,
+            minLeadingWidth: 24,
+            horizontalTitleGap: 12,
+            contentPadding: EdgeInsets.symmetric(horizontal: mobileMenuInset),
           ),
+          dividerTheme: DividerThemeData(color: separator),
         );
     return MediaQuery(
       data: MediaQuery.of(
@@ -108,10 +137,11 @@ class MobileMenuSheet extends StatelessWidget {
                     child: Material(
                       key: const Key('mobile-menu-sheet'),
                       color: colors.surface,
-                      elevation: 8,
                       clipBehavior: Clip.antiAlias,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(28),
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(
+                          mobileMenuUsesCupertino(context) ? 22 : 20,
+                        ),
                       ),
                       child: FocusScope(
                         autofocus: true,
@@ -126,7 +156,7 @@ class MobileMenuSheet extends StatelessWidget {
                           top: false,
                           left: false,
                           right: false,
-                          minimum: const EdgeInsets.only(bottom: 12),
+                          minimum: const EdgeInsets.only(bottom: 8),
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -140,8 +170,8 @@ class MobileMenuSheet extends StatelessWidget {
                                 },
                                 child: Padding(
                                   padding: const EdgeInsetsDirectional.fromSTEB(
-                                    20,
-                                    8,
+                                    mobileMenuInset,
+                                    4,
                                     8,
                                     4,
                                   ),
@@ -152,42 +182,41 @@ class MobileMenuSheet extends StatelessWidget {
                                           namesRoute: true,
                                           header: true,
                                           child: DefaultTextStyle.merge(
-                                            style: theme.textTheme.titleLarge,
+                                            style:
+                                                mobileMenuUsesCupertino(context)
+                                                ? CupertinoTheme.of(
+                                                    context,
+                                                  ).textTheme.navTitleTextStyle
+                                                : theme.textTheme.titleLarge,
                                             maxLines: 2,
                                             overflow: TextOverflow.ellipsis,
                                             child: title,
                                           ),
                                         ),
                                       ),
-                                      IconButton(
+                                      _MobileMenuIconAction(
                                         key: const Key(
                                           'mobile-menu-sheet-close',
                                         ),
-                                        tooltip: MaterialLocalizations.of(
+                                        label: MaterialLocalizations.of(
                                           context,
                                         ).closeButtonLabel,
                                         onPressed: onClose,
-                                        icon: const Icon(Icons.close),
+                                        iosIcon: Icons.close,
+                                        androidIcon: Icons.close,
                                       ),
                                     ],
                                   ),
                                 ),
                               ),
+                              const Divider(height: 1, thickness: 0),
                               Flexible(
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    12,
-                                    0,
-                                    12,
-                                    0,
-                                  ),
-                                  child: scrollable
-                                      ? SingleChildScrollView(
-                                          primary: false,
-                                          child: child,
-                                        )
-                                      : child,
-                                ),
+                                child: scrollable
+                                    ? SingleChildScrollView(
+                                        primary: false,
+                                        child: child,
+                                      )
+                                    : child,
                               ),
                             ],
                           ),
@@ -205,8 +234,7 @@ class MobileMenuSheet extends StatelessWidget {
   );
 }
 
-/// Connected rows share an ink surface so focus and pressed states remain
-/// visible at the rounded edges of the group.
+/// Groups rows with inset separators on the sheet's continuous surface.
 class MobileMenuGroup extends StatelessWidget {
   const MobileMenuGroup({super.key, required this.children});
 
@@ -215,27 +243,184 @@ class MobileMenuGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (children.isEmpty) return const SizedBox.shrink();
-    final colors = Theme.of(context).colorScheme;
-    return Material(
-      color: colors.surfaceContainerHigh,
-      borderRadius: BorderRadius.circular(18),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var index = 0; index < children.length; index++) ...[
-            if (index > 0)
-              Divider(
-                height: 1,
-                indent: 16,
-                endIndent: 16,
-                color: colors.outlineVariant,
-              ),
-            children[index],
-          ],
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var index = 0; index < children.length; index++) ...[
+          if (index > 0)
+            const Divider(
+              height: 1,
+              thickness: 0,
+              indent: mobileMenuInset,
+              endIndent: mobileMenuInset,
+            ),
+          children[index],
         ],
+      ],
+    );
+  }
+}
+
+class MobileMenuBackButton extends StatelessWidget {
+  const MobileMenuBackButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+  });
+
+  final String label;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => _MobileMenuIconAction(
+    label: label,
+    onPressed: onPressed,
+    iosIcon: Icons.arrow_back_ios_new,
+    androidIcon: Icons.arrow_back,
+  );
+}
+
+class _MobileMenuIconAction extends StatelessWidget {
+  const _MobileMenuIconAction({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    required this.iosIcon,
+    required this.androidIcon,
+  });
+
+  final String label;
+  final VoidCallback onPressed;
+  final IconData iosIcon;
+  final IconData androidIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    if (mobileMenuUsesCupertino(context)) {
+      return Tooltip(
+        message: label,
+        child: CupertinoButton(
+          padding: EdgeInsets.zero,
+          minimumSize: const Size.square(44),
+          foregroundColor: color,
+          onPressed: onPressed,
+          child: Icon(iosIcon, size: 20, color: color),
+        ),
+      );
+    }
+    return IconButton(
+      tooltip: label,
+      onPressed: onPressed,
+      icon: Icon(androidIcon, size: 22, color: color),
+    );
+  }
+}
+
+class MobileMenuRow extends StatelessWidget {
+  const MobileMenuRow({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.leading,
+    this.trailing,
+    this.onTap,
+    this.enabled = true,
+    this.selected = false,
+    this.destructive = false,
+  });
+
+  final Widget title;
+  final Widget? subtitle;
+  final Widget? leading;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  final bool enabled;
+  final bool selected;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final onPressed = enabled ? onTap : null;
+    if (!mobileMenuUsesCupertino(context)) {
+      return ListTile(
+        title: title,
+        subtitle: subtitle,
+        leading: leading,
+        trailing: trailing,
+        onTap: onPressed,
+        enabled: enabled,
+        selected: selected,
+        textColor: destructive ? colors.error : null,
+        iconColor: destructive ? colors.error : null,
+      );
+    }
+
+    final foreground = !enabled
+        ? CupertinoColors.tertiaryLabel.resolveFrom(context)
+        : destructive
+        ? colors.error
+        : CupertinoColors.label.resolveFrom(context);
+    final style = CupertinoTheme.of(context).textTheme.textStyle;
+    final row = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: mobileMenuInset,
+          vertical: 10,
+        ),
+        child: Row(
+          children: [
+            if (leading != null) ...[
+              SizedBox(
+                width: 24,
+                child: IconTheme.merge(
+                  data: IconThemeData(size: 22, color: foreground),
+                  child: leading!,
+                ),
+              ),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DefaultTextStyle.merge(
+                    style: style.copyWith(color: foreground),
+                    child: title,
+                  ),
+                  if (subtitle != null)
+                    DefaultTextStyle.merge(
+                      style: style.copyWith(
+                        fontSize: 13,
+                        color: CupertinoColors.secondaryLabel.resolveFrom(
+                          context,
+                        ),
+                      ),
+                      child: subtitle!,
+                    ),
+                ],
+              ),
+            ),
+            if (trailing != null) ...[const SizedBox(width: 12), trailing!],
+          ],
+        ),
       ),
+    );
+    return Semantics(
+      selected: selected ? true : null,
+      enabled: enabled,
+      child: onTap == null
+          ? row
+          : CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size.square(44),
+              onPressed: onPressed,
+              child: row,
+            ),
     );
   }
 }

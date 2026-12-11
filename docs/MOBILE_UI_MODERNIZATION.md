@@ -17,13 +17,13 @@ Start with two mobile UI targets on Android and iOS. Open contextual menus in bo
 
 ### Modern remote-session menus
 
-On compact Android and iOS, contextual menus open from the bottom as a connected list. Related rows share a rounded surface, with subtle separators, consistent insets, and room for labels to wrap. Use a switch for a toggle, a checkmark for a selection, a chevron for a submenu, and an explicit label for an action. Keep disabled, selected, focused, and pressed states legible in light and dark themes. Give destructive actions a separate group with explicit labels and danger styling.
+On compact Android and iOS, contextual menus open from the bottom as a connected list on one neutral surface. Align the heading, row labels, and inset separators to a consistent margin. Use spacing to separate groups and let long labels wrap. Use a platform switch for a toggle, a checkmark or radio indicator for a choice, and a chevron for a submenu. Use plain back and close controls. Keep disabled, selected, focused, and pressed states legible in light and dark themes. Give destructive actions a separate group with explicit labels and danger styling.
 
 Let the sheet expand to full height when the content or available space calls for it. Give sheets a title, an explicit close or cancel action, and a completion action where the workflow requires one. On wider windows, use a constrained panel or an anchored popover for a short menu with a clear source. Preserve the existing menu callbacks, settings repositories, capability checks, and remote input behavior.
 
 ### Modern modal dialogs
 
-Give decision dialogs, confirmations, and short forms a clear title, concise supporting content, specific action labels, a readable maximum width, and a visible modal barrier. Keep actions reachable around the keyboard and at large text sizes. Use platform-appropriate surfaces, typography, transitions, and button placement while preserving the existing typed result, cancellation, validation, and cleanup behavior.
+Give decision dialogs, confirmations, and short forms a clear title, concise supporting content, specific action labels, a readable maximum width, and a visible modal barrier. Keep actions reachable around the keyboard and at large text sizes. Use native-style text actions and let typography, placement, and destructive roles establish their priority. Preserve the existing typed result, cancellation, validation, and cleanup behavior.
 
 Present the Connected Viewers roster as a connected list in a sheet or panel and identify **This connection**. Present language choices as a grouped picker with a checkmark for the selected value. Keep `OverlayDialogManager` as the lifecycle owner and block remote input while a viewer modal is visible.
 

@@ -1669,13 +1669,14 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
     final enabled = !widget.scenario.viewOnly;
     return MobileRemoteOptionsContent(
       key: ValueKey(widget.scenario),
+      showTitle: false,
       header: [
-        Text('Displays', style: Theme.of(context).textTheme.titleMedium),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
+          child: Text('Displays', style: Theme.of(context).textTheme.titleMedium),
+        ),
         const SizedBox(height: 12),
-        Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 8,
-          runSpacing: 8,
+        MobileMenuGroup(
           children: [
             for (var index = 0; index < widget.monitors.length; index++)
               _displayButton(
@@ -1688,23 +1689,19 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
                 label: 'All',
                 selected: _selectedMonitor == _allMonitors,
                 onTap: () => _selectMonitor(_allMonitors),
-                width: 54,
               ),
           ],
         ),
         if (widget.monitors.length > 1)
-          CheckboxListTile(
+          mobileRemoteToggleTile(
             key: const Key('mobile-remote-show-monitors-toolbar'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
             value: _showMonitorsInToolbar,
-            title: const Text('Show monitors in toolbar'),
             onChanged: (value) {
               if (value == null) return;
               setState(() => _showMonitorsInToolbar = value);
             },
+            title: const Text('Show monitors in toolbar'),
           ),
-        const Divider(),
       ],
       radioSections: [
         _radioSection(
@@ -1938,30 +1935,12 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
     required String label,
     required bool selected,
     required VoidCallback onTap,
-    double width = 40,
   }) {
-    return InkWell(
+    return MobileMenuRow(
+      title: Text(label),
+      selected: selected,
+      trailing: mobileRemoteChoiceAffordance(context, selected: selected),
       onTap: onTap,
-      child: Ink(
-        width: width,
-        height: 40,
-        decoration: BoxDecoration(
-          border: Border.all(color: Theme.of(context).hintColor),
-          borderRadius: BorderRadius.circular(2),
-          color: selected
-              ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.6)
-              : null,
-        ),
-        child: Center(
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected ? Colors.white : null,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ),
-      ),
     );
   }
 
@@ -2017,18 +1996,26 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
           ),
           const Text('FPS mode'),
           const SizedBox(height: 6),
-          SizedBox(
-            width: double.infinity,
-            child: SegmentedButton<String>(
-              expandedInsets: EdgeInsets.zero,
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: 'adaptive', label: Text('Adaptive')),
-                ButtonSegment(value: 'fixed', label: Text('Fixed')),
-              ],
-              selected: const {'adaptive'},
-              onSelectionChanged: (_) {},
-            ),
+          MobileMenuGroup(
+            children: [
+              MobileMenuRow(
+                title: const Text('Adaptive'),
+                selected: true,
+                trailing: mobileRemoteChoiceAffordance(
+                  context,
+                  selected: true,
+                ),
+                onTap: () {},
+              ),
+              MobileMenuRow(
+                title: const Text('Fixed'),
+                trailing: mobileRemoteChoiceAffordance(
+                  context,
+                  selected: false,
+                ),
+                onTap: () {},
+              ),
+            ],
           ),
         ],
       ),
@@ -2071,7 +2058,7 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
           onClose: () => Navigator.of(sheetContext).pop(),
           child: MobileMenuGroup(
             children: [
-              ListTile(
+              MobileMenuRow(
                 leading: const Icon(Icons.message_outlined),
                 title: const Text('Text chat'),
                 onTap: () {
@@ -2080,7 +2067,7 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
                 },
               ),
               if (isAndroid)
-                ListTile(
+                MobileMenuRow(
                   leading: const Icon(Icons.call_outlined),
                   title: const Text('Voice call'),
                   onTap: () {
@@ -2142,17 +2129,10 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         children: [
-          IconButton(
+          MobileMenuBackButton(
             key: const Key('mobile-lab-actions-back'),
-            tooltip: 'Back to actions',
-            style: IconButton.styleFrom(
-              backgroundColor: Theme.of(
-                context,
-              ).colorScheme.surfaceContainerHighest,
-              shape: const CircleBorder(),
-            ),
+            label: 'Back to actions',
             onPressed: onBack,
-            icon: const Icon(Icons.arrow_back),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -2271,9 +2251,7 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
           MobileMenuGroup(
             children: [
               for (final action in _androidActions)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  visualDensity: VisualDensity.compact,
+                MobileMenuRow(
                   title: Text(action),
                   onTap: () {
                     if (action == 'Reset canvas') _resetView();
@@ -2291,39 +2269,31 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
     }
 
     final navigationItems = <Widget>[
-      ListTile(
+      MobileMenuRow(
         key: const Key('mobile-lab-actions-chat'),
-        contentPadding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
         title: const Text('Chat'),
         onTap: () {
           setState(() => _panel = null);
           _showChatMenu();
         },
       ),
-      ListTile(
+      MobileMenuRow(
         key: const Key('mobile-lab-actions-open-keyboard'),
-        contentPadding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
         title: const Text('Keyboard settings'),
         trailing: const Icon(Icons.chevron_right),
         onTap: () =>
             setState(() => _actionSubmenu = _LabActionSubmenu.keyboard),
       ),
       if (!widget.scenario.viewOnly)
-        ListTile(
+        MobileMenuRow(
           key: const Key('mobile-lab-actions-open-custom-buttons'),
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
           title: const Text('Customize keyboard buttons'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => setState(() => _showCustomButtonEditor = true),
         ),
       if (widget.scenario.peerIsAndroid)
-        ListTile(
+        MobileMenuRow(
           key: const Key('mobile-lab-actions-open-android'),
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
           title: const Text('Android device actions'),
           trailing: const Icon(Icons.chevron_right),
           onTap: () =>
@@ -2332,10 +2302,8 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
     ];
     final sessionItems = <Widget>[
       for (final action in _sessionActions)
-        ListTile(
+        MobileMenuRow(
           key: Key('mobile-lab-session-action-$action'),
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
           title: Text(action),
           onTap: () {
             if (action == 'Reset canvas') _resetView();
@@ -2372,19 +2340,12 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
               child: Row(
                 children: [
-                  IconButton(
+                  MobileMenuBackButton(
                     key: const Key('mobile-lab-custom-buttons-back'),
-                    tooltip: 'Back to actions',
-                    style: IconButton.styleFrom(
-                      backgroundColor: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainerHighest,
-                      shape: const CircleBorder(),
-                    ),
+                    label: 'Back to actions',
                     onPressed: () {
                       setState(() => _showCustomButtonEditor = false);
                     },
-                    icon: const Icon(Icons.arrow_back),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -2412,7 +2373,7 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
             Expanded(
               child: ReorderableListView.builder(
                 key: const Key('mobile-lab-custom-buttons-list'),
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                padding: const EdgeInsets.fromLTRB(0, 12, 0, 24),
                 itemCount: _quickKeyOrder.length,
                 onReorderItem: (oldIndex, newIndex) {
                   setState(() {
@@ -2422,18 +2383,14 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
                 },
                 itemBuilder: (context, index) {
                   final item = _quickKeyOrder[index];
-                  return Card(
+                  return MobileMenuRow(
                     key: ValueKey(item),
-                    child: ListTile(
-                      leading: const Icon(Icons.drag_handle),
-                      title: Text(
-                        mobileRemoteQuickKeyLabel(item, isMac: false),
-                      ),
-                      subtitle: const Text(
-                        'Drag to change its quick-row order',
-                      ),
-                      trailing: Text('${index + 1}'),
+                    leading: const Icon(Icons.drag_handle),
+                    title: Text(
+                      mobileRemoteQuickKeyLabel(item, isMac: false),
                     ),
+                    subtitle: const Text('Drag to change its quick-row order'),
+                    trailing: Text('${index + 1}'),
                   );
                 },
               ),
@@ -2480,22 +2437,20 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
           onClose: () => Navigator.of(sheetContext).pop(),
           child: MobileMenuGroup(
             children: [
-              RadioGroup<String>(
-                groupValue: selected,
-                onChanged: (value) {
-                  if (value != null) {
-                    setDialogState(() => selected = value);
-                  }
-                },
-                child: const Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    RadioListTile(value: '1920x1080', title: Text('1920x1080')),
-                    RadioListTile(value: '2560x1440', title: Text('2560x1440')),
-                    RadioListTile(value: '3840x2160', title: Text('3840x2160')),
-                  ],
+              for (final resolution in const [
+                '1920x1080',
+                '2560x1440',
+                '3840x2160',
+              ])
+                MobileMenuRow(
+                  title: Text(resolution),
+                  selected: selected == resolution,
+                  trailing: mobileRemoteChoiceAffordance(
+                    context,
+                    selected: selected == resolution,
+                  ),
+                  onTap: () => setDialogState(() => selected = resolution),
                 ),
-              ),
             ],
           ),
         ),
@@ -2519,12 +2474,12 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
               MobileMenuGroup(
                 children: [
                   for (var index = 0; index < enabled.length; index++)
-                    CheckboxListTile(
+                    mobileRemoteToggleTile(
                       value: enabled[index],
-                      title: Text('Virtual display ${index + 1}'),
                       onChanged: (value) {
                         setDialogState(() => enabled[index] = value ?? false);
                       },
+                      title: Text('Virtual display ${index + 1}'),
                     ),
                 ],
               ),

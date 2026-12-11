@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -1349,6 +1350,8 @@ class CustomAlertDialog extends StatelessWidget {
       this.preferredContentWidth,
       this.scrollable = true,
       this.mobilePresentation = false,
+      this.mobileDecision = false,
+      this.mobileDestructive = false,
       this.onSubmit,
       this.onCancel})
       : super(key: key);
@@ -1362,23 +1365,80 @@ class CustomAlertDialog extends StatelessWidget {
   final double? preferredContentWidth;
   final bool scrollable;
   final bool mobilePresentation;
+  final bool mobileDecision;
+  final bool mobileDestructive;
   final Function()? onSubmit;
   final Function()? onCancel;
+
+  List<Widget>? _cupertinoActions() {
+    final sourceActions = actions;
+    if (!mobileDecision || sourceActions == null || sourceActions.isEmpty) {
+      return null;
+    }
+    final buttons = <ButtonStyleButton>[];
+    for (final action in sourceActions) {
+      if (action is! ButtonStyleButton ||
+          action.autofocus ||
+          action.focusNode != null ||
+          action.onLongPress != null ||
+          action.onHover != null ||
+          action.onFocusChange != null) {
+        return null;
+      }
+      buttons.add(action);
+    }
+    return [
+      for (var index = 0; index < buttons.length; index++)
+        CupertinoDialogAction(
+          key: buttons[index].key,
+          onPressed: buttons[index].onPressed,
+          isDefaultAction: index == buttons.length - 1 && !mobileDestructive,
+          isDestructiveAction:
+              mobileDestructive && index == buttons.length - 1,
+          child: buttons[index].child ?? const SizedBox.shrink(),
+        ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
     final modern = mobilePresentation && useMobileModalDesign;
+    final ios = modern && mobileMenuUsesCupertino(context);
+    final cupertinoActions = ios ? _cupertinoActions() : null;
 
-    AlertDialog buildAlert(BuildContext alertContext, List<Widget>? actions) {
+    Widget buildAlert(List<Widget>? actions) {
       final width = preferredContentWidth;
+      final message = content;
+      final mobileMessage =
+          modern && message is _MsgBoxDialogContent ? message : null;
+      final dialogTitle = mobileMessage == null
+          ? title
+          : Text(translate(mobileMessage.title));
+      final body = mobileMessage == null
+          ? content
+          : createDialogContent(_translateMsgboxText(mobileMessage.text));
+      final dialogContent = ConstrainedBox(
+        constraints: contentBoxConstraints,
+        child: width == null ? body : SizedBox(width: width, child: body),
+      );
+      if (cupertinoActions != null) {
+        return CupertinoAlertDialog(
+          title: dialogTitle,
+          content: dialogContent,
+          actions: cupertinoActions,
+        );
+      }
       return AlertDialog(
           shape: modern
-              ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(28))
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide.none,
+                )
               : null,
           surfaceTintColor: modern
-              ? Theme.of(alertContext).colorScheme.surfaceTint
+              ? Colors.transparent
               : null,
           constraints: width != null
               ? BoxConstraints.tightFor(width: width + 2 * MyTheme.dialogPadding)
@@ -1386,22 +1446,36 @@ class CustomAlertDialog extends StatelessWidget {
                   ? const BoxConstraints(minWidth: 280, maxWidth: 560)
                   : null,
           scrollable: scrollable,
-          title: title,
-          content: ConstrainedBox(
-            constraints: contentBoxConstraints,
-            child: preferredContentWidth == null
-                ? content
-                : SizedBox(width: preferredContentWidth, child: content),
-          ),
+          title: modern && dialogTitle != null
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      mobileMenuInset, 20, mobileMenuInset, 0),
+                  child: dialogTitle,
+                )
+              : dialogTitle,
+          content: modern
+              ? Padding(
+                  padding: EdgeInsets.fromLTRB(mobileMenuInset,
+                      dialogTitle == null ? 20 : 12, mobileMenuInset, 8),
+                  child: dialogContent,
+                )
+              : dialogContent,
           actions: actions,
-          actionsAlignment: modern && defaultTargetPlatform == TargetPlatform.iOS
+          actionsAlignment: modern && ios
               ? MainAxisAlignment.center
               : null,
-          titlePadding: titlePadding ?? MyTheme.dialogTitlePadding(),
-          contentPadding:
-              MyTheme.dialogContentPadding(actions: this.actions is List),
-          actionsPadding: MyTheme.dialogActionsPadding(),
-          buttonPadding: MyTheme.dialogButtonPadding);
+          titlePadding: modern
+              ? EdgeInsets.zero
+              : titlePadding ?? MyTheme.dialogTitlePadding(),
+          contentPadding: modern
+              ? EdgeInsets.zero
+              : MyTheme.dialogContentPadding(actions: this.actions is List),
+          actionsPadding: modern
+              ? const EdgeInsets.fromLTRB(20, 0, 20, 12)
+              : MyTheme.dialogActionsPadding(),
+          buttonPadding: modern
+              ? const EdgeInsets.symmetric(horizontal: 4)
+              : MyTheme.dialogButtonPadding);
     }
 
     final themedAlert = modern
@@ -1410,39 +1484,27 @@ class CustomAlertDialog extends StatelessWidget {
               builder: (context) {
                 final sourceActions = actions;
                 final colors = Theme.of(context).colorScheme;
-                final dialogActions = sourceActions == null
-                    ? null
-                    : [
-                        for (var index = 0;
-                            index < sourceActions.length;
-                            index++)
-                          TextButtonTheme(
-                            data: TextButtonThemeData(
-                              style: TextButton.styleFrom(
-                                backgroundColor:
-                                    index == sourceActions.length - 1
-                                        ? colors.primary
-                                        : Colors.transparent,
-                                foregroundColor:
-                                    index == sourceActions.length - 1
-                                        ? colors.onPrimary
-                                        : colors.primary,
-                                minimumSize: const Size(0, 48),
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 16),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                              ),
-                            ),
-                            child: sourceActions[index],
-                          ),
-                      ];
-                return buildAlert(context, dialogActions);
+                final flatActionsTheme = TextButtonThemeData(
+                  style: TextButton.styleFrom(
+                    backgroundColor: Colors.transparent,
+                    foregroundColor: colors.primary,
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.zero,
+                    ),
+                  ),
+                );
+                return Theme(
+                  data: Theme.of(context).copyWith(
+                    textButtonTheme: flatActionsTheme,
+                  ),
+                  child: buildAlert(sourceActions),
+                );
               },
             ),
           )
-        : buildAlert(context, actions);
+        : buildAlert(actions);
 
     return FocusScope(
       autofocus: true,
@@ -1514,6 +1576,23 @@ Widget createDialogContent(String text) {
       children: spans,
     ),
   );
+}
+
+String _translateMsgboxText(String text) {
+  if (text.indexOf('Failed') == 0 && text.indexOf(': ') > 0) {
+    final words = text.split(': ');
+    for (var i = 0; i < words.length; ++i) {
+      words[i] = translate(words[i]);
+    }
+    return words.join(': ');
+  }
+
+  final words = text.split(' ');
+  if (words.length > 1 && words[0].endsWith('_tip')) {
+    final rest = text.substring(words[0].length + 1);
+    return '${translate(words[0])} ${translate(rest)}';
+  }
+  return translate(text);
 }
 
 void msgBox(SessionID sessionId, String type, String title, String text,
@@ -1599,14 +1678,19 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     buttons.insert(0, dialogButton('JumpLink', onPressed: jumplink));
   }
   dialogManager.show(
-    (setState, close, context) => CustomAlertDialog(
-      mobilePresentation: useMobileModalDesign,
-      title: null,
-      content: SelectionArea(child: msgboxContent(type, title, text)),
-      actions: buttons,
-      onSubmit: hasOk ? submit : null,
-      onCancel: hasCancel == true ? cancel : null,
-    ),
+    (setState, close, context) {
+      final mobile = useMobileModalDesign;
+      return CustomAlertDialog(
+        mobilePresentation: mobile,
+        mobileDecision: mobile,
+        content: mobile
+            ? msgboxContent(type, title, text)
+            : SelectionArea(child: msgboxContent(type, title, text)),
+        actions: buttons,
+        onSubmit: hasOk ? submit : null,
+        onCancel: hasCancel == true ? cancel : null,
+      );
+    },
     tag: '$sessionId-$type-$title-$text-$link',
   );
 }
@@ -1650,44 +1734,41 @@ Widget msgboxIcon(String type) {
 }
 
 // title should be null
-Widget msgboxContent(String type, String title, String text) {
-  String translateText(String text) {
-    if (text.indexOf('Failed') == 0 && text.indexOf(': ') > 0) {
-      List<String> words = text.split(': ');
-      for (var i = 0; i < words.length; ++i) {
-        words[i] = translate(words[i]);
-      }
-      text = words.join(': ');
-    } else {
-      List<String> words = text.split(' ');
-      if (words.length > 1 && words[0].endsWith('_tip')) {
-        words[0] = translate(words[0]);
-        final rest = text.substring(words[0].length + 1);
-        text = '${words[0]} ${translate(rest)}';
-      } else {
-        text = translate(text);
-      }
-    }
-    return text;
-  }
+class _MsgBoxDialogContent extends StatelessWidget {
+  const _MsgBoxDialogContent({
+    required this.type,
+    required this.title,
+    required this.text,
+  });
 
-  return Row(
-    children: [
-      msgboxIcon(type),
-      Expanded(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              translate(title),
-              style: TextStyle(fontSize: 21),
-            ).marginOnly(bottom: 10),
-            createDialogContent(translateText(text)),
-          ],
+  final String type;
+  final String title;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        msgboxIcon(type),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                translate(title),
+                style: TextStyle(fontSize: 21),
+              ).marginOnly(bottom: 10),
+              createDialogContent(_translateMsgboxText(text)),
+            ],
+          ),
         ),
-      ),
-    ],
-  ).marginOnly(bottom: 12);
+      ],
+    ).marginOnly(bottom: 12);
+  }
+}
+
+Widget msgboxContent(String type, String title, String text) {
+  return _MsgBoxDialogContent(type: type, title: title, text: text);
 }
 
 void msgBoxCommon(OverlayDialogManager dialogManager, String title,
