@@ -4436,6 +4436,7 @@ class CursorModel with ChangeNotifier {
     Rect? globalRect,
     bool keyboardIsVisible,
   ) {
+    final previousTop = _keyHelpToolsGlobalRect?.top;
     _keyHelpToolsInputRect = inputRect;
     _keyHelpToolsGlobalRect = globalRect;
     if (inputRect == null) {
@@ -4453,6 +4454,19 @@ class CursorModel with ChangeNotifier {
         parent.target?.canvasModel.isMobileCanvasChanged = false;
       } else {
         parent.target?.canvasModel.restoreMobileOffsetAfterSoftKeyboard();
+      }
+    } else if (isMobile &&
+        keyboardIsVisible &&
+        globalRect != null &&
+        globalRect.top != previousTop) {
+      // The first focus used where the bar was when the keyboard began to slide in; with
+      // the bar still at the bottom of the screen, the canvas ended at the top of the
+      // keyboard and the bar covered its lowest rows, a text field at the bottom of the
+      // remote screen among them. Focus again once the bar has moved (the timer waits for
+      // the last move), unless the user has panned or zoomed since the keyboard opened.
+      final canvasModel = parent.target?.canvasModel;
+      if (canvasModel != null && !canvasModel.isMobileCanvasChanged) {
+        canvasModel.mobileFocusCanvasCursor();
       }
     }
     _lastKeyboardIsVisible = keyboardIsVisible;

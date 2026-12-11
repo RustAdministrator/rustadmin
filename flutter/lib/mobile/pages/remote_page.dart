@@ -1617,13 +1617,32 @@ class KeyHelpTools extends StatefulWidget {
   State<KeyHelpTools> createState() => _KeyHelpToolsState();
 }
 
-class _KeyHelpToolsState extends State<KeyHelpTools> {
+class _KeyHelpToolsState extends State<KeyHelpTools>
+    with WidgetsBindingObserver {
   var _more = true;
   var _fn = false;
   final _key = GlobalKey();
   double? _reportedHeight;
 
   InputModel get inputModel => gFFI.inputModel;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // The bar sits on the soft keyboard. It is first measured when the keyboard begins to
+  // slide in, while it is still at the bottom of the screen; measure it again as the
+  // window's insets change, so that the canvas and the blocked area follow where it ends.
+  @override
+  void didChangeMetrics() => _scheduleRectUpdate();
 
   void _scheduleRectUpdate() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
