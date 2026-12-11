@@ -342,20 +342,19 @@ fn outputs_for_capture(
     greeter: Option<&PhysicalGreeterSession>,
     last_wake: &Mutex<Option<Instant>>,
 ) -> ResultType<Vec<Output>> {
-    let mut outputs = scrap::drm::outputs()?;
-    // libdrmtap only lists scanouts. A connector can still be physically present
-    // when the compositor has powered it down and released its CRTC.
-    let mut sleeping = sleeping_connectors(std::path::Path::new("/sys/class/drm"));
-    sleeping.retain(|connector| !connector.is_active(&outputs));
-    if sleeping.is_empty() {
-        return Ok(outputs);
-    }
-
     // Serialize wakes so another viewer sees the settled topology without
     // generating a second wake request.
     let mut last_wake = last_wake.lock().unwrap_or_else(|error| error.into_inner());
+    let mut outputs = scrap::drm::outputs()?;
+    let drm_dir = std::path::Path::new("/sys/class/drm");
+    // DPMS and scanout availability can differ during a compositor transition.
+    let sleeping = sleeping_connectors(drm_dir);
+    if sleeping.is_empty() {
+        *last_wake = None;
+        return Ok(outputs);
+    }
     if last_wake.is_some_and(|attempt| attempt.elapsed() < DISPLAY_WAKE_COOLDOWN) {
-        return scrap::drm::outputs();
+        return Ok(outputs);
     }
     *last_wake = Some(Instant::now());
     seat.check()?;
@@ -373,10 +372,12 @@ fn outputs_for_capture(
     loop {
         seat.check()?;
         outputs = scrap::drm::outputs()?;
+        let still_sleeping = sleeping_connectors(drm_dir);
         if sleeping
             .iter()
-            .all(|connector| connector.is_active(&outputs))
+            .all(|connector| connector.is_active(&outputs) && !still_sleeping.contains(connector))
         {
+            *last_wake = None;
             log::info!("DRM scanout resumed after display wake");
             break;
         }

@@ -1264,6 +1264,11 @@ class FfiModel with ChangeNotifier {
       final hasRetry = event.hasRetry;
       showPrivacyFailedDialog(
           sessionId, type, title, text, link, hasRetry, dialogManager);
+    } else if (!fromPeer && type == 'wayland-sign-in') {
+      final hasRetry = reconnectController.shouldRetryOffline(
+        window: SessionReconnectController.lostSessionRetryWindow,
+      );
+      showMsgBox(sessionId, 'error', title, text, link, hasRetry, dialogManager);
     } else {
       var hasRetry = event.hasRetry;
       if (!hasRetry) {
@@ -1618,7 +1623,7 @@ class FfiModel with ChangeNotifier {
   ) {
     if (type != 'error' ||
         title != 'Connection Error' ||
-        !_pi.isSet.isTrue) {
+        (!_pi.isSet.isTrue && !reconnectController.isRetryingOffline)) {
       return false;
     }
     if (text == 'Remote desktop is offline') {

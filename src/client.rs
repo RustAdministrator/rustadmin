@@ -214,6 +214,7 @@ pub const LOGIN_MSG_OFFLINE: &str = "Offline";
 pub const LOGIN_SCREEN_WAYLAND: &str = "Wayland login screen is not supported";
 pub const WAYLAND_DESKTOP_LOCKED: &str =
     "The remote Wayland desktop is locked. Unlock it to share the screen.";
+pub const WAYLAND_SIGN_IN_SWITCHING: &str = "Switching to the Wayland sign-in screen";
 pub const WAYLAND_CAPTURE_PAUSED_TYPE: &str = "custom-nook-nocancel-hasclose-wayland-capture";
 pub const WAYLAND_CAPTURE_PAUSED_TITLE: &str = "Wayland screen sharing paused";
 pub const WAYLAND_CAPTURE_STOPPED: &str =

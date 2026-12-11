@@ -81,6 +81,25 @@ unlocked. The existing Plasma process should survive and the viewer should
 resume on `DP-1`. The switch to GDM is verified. Returning to the existing
 desktop through the viewer is pending.
 
+Revision 316 requests the physical GDM sign-in screen on a new authenticated
+remote-control connection to a locked local Wayland desktop. The host needs
+its existing DRM opt-in, the GDM companion, and an effective keyboard grant
+for the viewer. The viewer reconnects to the greeter and authenticates the
+Linux account there. The host wakes a powered-down connector before serving
+the greeter stream, even if DRM still reports a scanout for that connector.
+
+Test with the 316 host and companion installed. Disconnect at the greeter,
+wait for `DP-1` to power off, and connect again to verify that the same screen
+wakes. Separately, lock the signed-in Plasma session, wait for the display to
+power off, and connect. Verify that the viewer opens the physical GDM screen,
+then sign in and check that the original Plasma session and processes resume.
+
+On AMD with both 316 packages installed, the user confirmed wake on reconnect.
+After the test, `DP-1` was on and GDM `c7` was active. The host journal shows
+that `c7` started after Plasma session `340` logged out. This verifies the
+greeter wake case. The automatic handoff from a still-locked Plasma session
+needs a separate live test.
+
 ## PNG companion trial history
 
 Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)

@@ -203,10 +203,13 @@ void main() {
       onFailure: (error, _) => fail('$error'),
       now: () => now,
     );
+    expect(controller.isRetryingOffline, isFalse);
     expect(controller.shouldRetryOffline(), isTrue);
+    expect(controller.isRetryingOffline, isTrue);
     now = now.add(const Duration(seconds: 30));
     expect(controller.shouldRetryOffline(), isFalse);
     controller.resetBackoff();
+    expect(controller.isRetryingOffline, isFalse);
     expect(controller.shouldRetryOffline(), isTrue);
     controller.stop();
   });
