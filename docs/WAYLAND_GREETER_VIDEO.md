@@ -94,6 +94,12 @@ wakes. Separately, lock the signed-in Plasma session, wait for the display to
 power off, and connect. Verify that the viewer opens the physical GDM screen,
 then sign in and check that the original Plasma session and processes resume.
 
+On AMD with both 316 packages installed, the user confirmed wake on reconnect.
+After the test, `DP-1` was on and GDM `c7` was active. The host journal shows
+that `c7` started after Plasma session `340` logged out. This verifies the
+greeter wake case. The automatic handoff from a still-locked Plasma session
+needs a separate live test.
+
 ## PNG companion trial history
 
 Revision 289 adds a video-only trial for the primary physical display at the GNOME Wayland greeter. The optional companion package adds a launch override for `org.gnome.Shell@gdm.service`. Its launcher uses a GNOME Shell resource overlay with the matching Ubuntu package version. After a GNOME Shell upgrade, the launcher starts the stock greeter until a matching companion is built. [GResource overlays](https://docs.gtk.org/gio/struct.Resource.html#overlays)
