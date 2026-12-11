@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/session_peer_settings.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart'
@@ -898,6 +899,7 @@ void wrongPasswordDialog(SessionID sessionId,
     }
 
     return CustomAlertDialog(
+        mobilePresentation: useMobileModalDesign,
         preferredContentWidth: credentialDialogWidth(context),
         title: null,
         content: msgboxContent(type, title, text),
@@ -1024,7 +1026,8 @@ _connectDialog(
       );
       close();
       dialogManager.showLoading(translate('Logging in...'),
-          onCancel: closeConnection);
+          onCancel: closeConnection,
+          mobilePresentation: useMobileModalDesign);
     }
 
     descWidget(String text) {
@@ -1130,6 +1133,7 @@ _connectDialog(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       preferredContentWidth: credentialDialogWidth(context),
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -1172,6 +1176,7 @@ void showWaitUacDialog(
   dialogManager.show(
       tag: '$sessionId-wait-uac',
       (setState, close, context) => CustomAlertDialog(
+            mobilePresentation: useMobileModalDesign,
             title: null,
             content: msgboxContent(type, 'Wait', 'wait_accept_uac_tip'),
             actions: [
@@ -1334,6 +1339,7 @@ void showRequestElevationDialog(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       preferredContentWidth: credentialDialogWidth(context),
       title: Text(translate('Request Elevation')),
       content: content,
@@ -1374,6 +1380,7 @@ void showOnBlockDialog(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: null,
       content: msgboxContent(type, title,
           "${translate(text)}${type.contains('uac') ? '\n' : '\n\n'}${translate('request_elevation_tip')}"),
@@ -1396,6 +1403,7 @@ void showElevationError(SessionID sessionId, String type, String title,
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: null,
       content: msgboxContent(type, title, text),
       actions: [
@@ -1419,6 +1427,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: null,
       content: msgboxContent(type, title, text),
       actions: [
@@ -1433,6 +1442,7 @@ void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
     OverlayDialogManager dialogManager) async {
   final res = await dialogManager
       .show<bool>((setState, close, context) => CustomAlertDialog(
+            mobilePresentation: useMobileModalDesign,
             title: Row(children: [
               Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
               Flexible(
@@ -1492,11 +1502,12 @@ showSetOSPassword(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(Icons.password_rounded, color: MyTheme.accent),
-          Text(translate('OS Password')).paddingOnly(left: 10),
+          Flexible(child: Text(translate('OS Password')).paddingOnly(left: 10)),
         ],
       ),
       content: Column(
@@ -1582,11 +1593,12 @@ showSetOSAccount(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Icon(Icons.password_rounded, color: MyTheme.accent),
-          Text(translate('OS Account')).paddingOnly(left: 10),
+          Flexible(child: Text(translate('OS Account')).paddingOnly(left: 10)),
         ],
       ),
       content: Column(
@@ -1858,6 +1870,7 @@ Future<bool?> _showConnEndAuditDialogCloseCanceled({
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: null,
       content: SizedBox(
           width: 350,
@@ -1922,6 +1935,7 @@ void showConfirmSwitchSidesDialog(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       content: msgboxContent('info', 'Switch Sides',
           'Please confirm if you want to share your desktop?'),
       actions: [
@@ -2452,7 +2466,8 @@ void enter2FaDialog(
       gFFI.send2FA(sessionId, controller.text.trim(), trustThisDevice.value);
       close();
       dialogManager.showLoading(translate('Logging in...'),
-          onCancel: closeConnection);
+          onCancel: closeConnection,
+          mobilePresentation: useMobileModalDesign);
     }
 
     late Dialog2FaField codeField;
@@ -2476,6 +2491,7 @@ void enter2FaDialog(
         ));
 
     return CustomAlertDialog(
+        mobilePresentation: useMobileModalDesign,
         preferredContentWidth: credentialDialogWidth(context),
         title: Text(translate('enter-2fa-title')),
         content: Column(
@@ -2521,6 +2537,7 @@ void showWindowsSessionsDialog(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: null,
       content: Column(
         mainAxisSize: MainAxisSize.min,

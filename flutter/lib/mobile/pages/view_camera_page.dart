@@ -22,6 +22,8 @@ import '../../models/platform_model.dart';
 import '../../utils/image.dart';
 import '../widgets/custom_image_quality_widget.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../widgets/mobile_modal.dart';
+import '../widgets/remote_session_controls.dart';
 
 final initText = '1' * 1024;
 
@@ -93,7 +95,11 @@ class _ViewCameraPageState extends State<ViewCameraPage>
       if (!mounted) return;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+          .showLoading(
+            translate('Connecting...'),
+            onCancel: closeConnection,
+            mobilePresentation: true,
+          );
       unawaited(_startConnection());
     });
     WakelockManager.enable(_uniqueKey);
@@ -464,10 +470,47 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   }
 
   void showActions(String id) async {
+    final mobileActionMenus = _getMobileActionMenus();
+    if (useMobileModalDesign) {
+      final epoch = gFFI.screenViewAuthority.epoch;
+      await gFFI.dialogManager.show<void>((_, close, __) {
+        MobileRemoteActionItem actionItem(TTextMenu menu) =>
+            MobileRemoteActionItem(
+              child: menu.getChild(wrapLabel: true),
+              onPressed: menu.onPressed == null
+                  ? null
+                  : () {
+                      close();
+                      if (mounted && gFFI.screenViewAuthority.accepts(epoch)) {
+                        menu.onPressed?.call();
+                      }
+                    },
+            );
+
+        final menus = toolbarControls(context, id, gFFI, closeMenu: close);
+        return MobileMenuSheet(
+          title: Text(translate('More actions')),
+          onClose: close,
+          child: MobileRemoteActionsContent(
+            showTitle: false,
+            sections: [
+              if (mobileActionMenus.isNotEmpty)
+                MobileRemoteActionSection(
+                  id: 'android',
+                  title: Text(translate('Android device actions')),
+                  actions: mobileActionMenus.map(actionItem).toList(),
+                ),
+            ],
+            actions: menus.map(actionItem).toList(),
+          ),
+        );
+      }, clickMaskDismiss: true, backDismiss: true);
+      return;
+    }
+
     final size = MediaQuery.of(context).size;
     final x = 120.0;
     final y = size.height;
-    final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
 
     final List<PopupMenuEntry<int>> more = [
@@ -554,6 +597,27 @@ class _ViewCameraPageState extends State<ViewCameraPage>
               onPressVoiceCall),
     ];
 
+    if (useMobileModalDesign) {
+      final epoch = gFFI.screenViewAuthority.epoch;
+      await showMobileRemotePopupMenu(
+        context,
+        [
+          for (final menu in menus)
+            MobileRemoteMenuItem(
+              child: menu.getChild(wrapLabel: true),
+              onPressed: () {
+                if (mounted && gFFI.screenViewAuthority.accepts(epoch)) {
+                  menu.onPressed?.call();
+                }
+              },
+            ),
+        ],
+        title: Text(translate('Chat')),
+        dialogManager: gFFI.dialogManager,
+      );
+      return;
+    }
+
     final menuItems = menus
         .asMap()
         .entries
@@ -592,6 +656,7 @@ class ImagePaint extends StatelessWidget {
 
 void showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager) async {
+  final epoch = gFFI.screenViewAuthority.epoch;
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -601,6 +666,7 @@ void showOptions(
   if (pi.displays.length > 1 && pi.currentDisplay != kAllDisplayValue) {
     final cur = pi.currentDisplay;
     final children = <Widget>[];
+    final monitorSize = useMobileModalDesign ? 48.0 : 40.0;
     final isDarkTheme = MyTheme.currentThemeMode() == ThemeMode.dark;
     final numColorSelected = Colors.white;
     final numColorUnselected = isDarkTheme ? Colors.grey : Colors.black87;
@@ -617,8 +683,8 @@ void showOptions(
             gFFI.dialogManager.dismissAll();
           },
           child: Ink(
-              width: 40,
-              height: 40,
+              width: monitorSize,
+              height: monitorSize,
               decoration: BoxDecoration(
                   border: Border.all(color: Theme.of(context).hintColor),
                   borderRadius: BorderRadius.circular(2.0),
@@ -656,8 +722,13 @@ void showOptions(
       await toolbarClipboardDirection(gFFI);
   List<TToggleMenu> displayToggles =
       await toolbarDisplayToggle(context, id, gFFI);
+  if (!context.mounted ||
+      (useMobileModalDesign && !gFFI.screenViewAuthority.accepts(epoch))) {
+    return;
+  }
 
   dialogManager.show((setState, close, context) {
+    final mobile = useMobileModalDesign;
     var viewStyle =
         (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
     var imageQuality =
@@ -739,7 +810,7 @@ void showOptions(
                 controlAffinity: ListTileControlAffinity.trailing,
                 contentPadding: null,
               ),
-              const Divider(color: MyTheme.border),
+              if (!mobile) const Divider(color: MyTheme.border),
             ],
           );
         },
@@ -834,31 +905,70 @@ void showOptions(
     final displayTogglesList = displayToggles
         .asMap()
         .entries
-        .map((e) => Obx(() => CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            value: rxToggleValues[e.key].value,
-            onChanged: e.value.onChanged != null
-                ? (v) {
-                    e.value.onChanged?.call(v);
-                    if (v != null) rxToggleValues[e.key].value = v;
-                  }
-                : null,
-            title: e.value.child)))
-        .toList();
-    final toggles = [
-      ...displayTogglesList,
-    ];
+        .map((e) => Obx(() {
+              final value = rxToggleValues[e.key].value;
+              void change(bool? next) {
+                e.value.onChanged?.call(next);
+                if (next != null) rxToggleValues[e.key].value = next;
+              }
 
-    var popupDialogMenus = List<Widget>.empty(growable: true);
-    if (popupDialogMenus.isNotEmpty) {
-      popupDialogMenus.add(const Divider(color: MyTheme.border));
+              final onChanged = e.value.onChanged == null ? null : change;
+              if (mobile) {
+                return mobileRemoteToggleTile(
+                  value: value,
+                  onChanged: onChanged,
+                  title: e.value.child,
+                );
+              }
+              return CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                value: value,
+                onChanged: onChanged,
+                title: e.value.child,
+              );
+            }))
+        .toList();
+
+    if (mobile) {
+      final groups = <Widget>[];
+      var rows = <Widget>[];
+      void finishGroup() {
+        if (rows.isEmpty) return;
+        groups.add(Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: MobileMenuGroup(children: rows),
+        ));
+        rows = <Widget>[];
+      }
+
+      for (final row in [...displays, ...radios]) {
+        if (row is Divider) {
+          finishGroup();
+        } else {
+          rows.add(row);
+        }
+      }
+      finishGroup();
+      return MobileMenuSheet(
+        title: Text(translate('Display and session options')),
+        onClose: close,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ...groups,
+            if (displayTogglesList.isNotEmpty)
+              MobileMenuGroup(children: displayTogglesList),
+          ],
+        ),
+      );
     }
 
     return CustomAlertDialog(
       content: Column(
           mainAxisSize: MainAxisSize.min,
-          children: displays + radios + popupDialogMenus + toggles),
+          children: [...displays, ...radios, ...displayTogglesList]),
     );
   }, clickMaskDismiss: true, backDismiss: true).then((value) {
     _disableAndroidSoftKeyboard();

@@ -8,6 +8,7 @@ import 'package:get/get.dart';
 import '../../common.dart';
 import '../../consts.dart';
 import '../../models/platform_model.dart';
+import 'mobile_modal.dart';
 
 void _showSuccess() {
   showToast(translate("Successful"));
@@ -229,19 +230,39 @@ void setPrivacyModeDialog(
 ) async {
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
+    final choices = privacyModeList
+        .map(
+          (value) => useMobileModalDesign
+              ? SwitchListTile.adaptive(
+                  contentPadding: EdgeInsets.zero,
+                  title: value.child,
+                  value: value.value,
+                  onChanged: value.onChanged,
+                )
+              : CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  title: value.child,
+                  value: value.value,
+                  onChanged: value.onChanged,
+                ),
+        )
+        .toList();
+    if (useMobileModalDesign) {
+      return Align(
+        alignment: Alignment.bottomCenter,
+        child: MobileMenuSheet(
+          title: Text(translate('Privacy mode')),
+          onClose: close,
+          child: MobileMenuGroup(children: choices),
+        ),
+      );
+    }
     return CustomAlertDialog(
       title: Text(translate('Privacy mode')),
       content: Column(
           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: privacyModeList
-              .map((value) => CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    title: value.child,
-                    value: value.value,
-                    onChanged: value.onChanged,
-                  ))
-              .toList()),
+          children: choices),
     );
   }, backDismiss: true, clickMaskDismiss: true);
 }

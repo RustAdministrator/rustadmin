@@ -38,6 +38,7 @@ import 'mobile/pages/remote_page.dart';
 import 'mobile/pages/view_camera_page.dart';
 import 'mobile/pages/terminal_page.dart';
 import 'mobile/android_vpn_controller.dart';
+import 'mobile/widgets/mobile_modal.dart';
 import 'desktop/pages/remote_page.dart' as desktop_remote;
 import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
@@ -953,6 +954,7 @@ class PreAuthRemoteDesktopManager {
     ffi.dialogManager.showLoading(
       translate('Connecting...'),
       onCancel: () => closeIfPending(id: id),
+      mobilePresentation: useMobileModalDesign,
     );
     ffi.start(
       id,
@@ -1100,7 +1102,8 @@ class OverlayDialogManager {
       bool backDismiss = false,
       String? tag,
       bool useAnimation = true,
-      bool forceGlobal = false}) {
+      bool forceGlobal = false,
+      T? backResult}) {
     final overlayState =
         forceGlobal ? globalKey.currentState?.overlay : _overlayKeyState.state;
 
@@ -1153,7 +1156,7 @@ class OverlayDialogManager {
     overlayState.insert(dialog.entry!);
     BackButtonInterceptor.add((stopDefaultButtonEvent, routeInfo) {
       if (backDismiss) {
-        close();
+        close(backResult);
       }
       return true;
     }, name: dialogTag);
@@ -1164,7 +1167,8 @@ class OverlayDialogManager {
       {bool clickMaskDismiss = false,
       bool showCancel = true,
       VoidCallback? onCancel,
-      String? tag}) {
+      String? tag,
+      bool mobilePresentation = false}) {
     if (tag == null) {
       tag = _tagCount.toString();
       _tagCount++;
@@ -1178,6 +1182,7 @@ class OverlayDialogManager {
       }
 
       return CustomAlertDialog(
+        mobilePresentation: mobilePresentation,
         content: Container(
             constraints: const BoxConstraints(maxWidth: 240),
             child: Column(
@@ -1343,6 +1348,7 @@ class CustomAlertDialog extends StatelessWidget {
       this.contentBoxConstraints = const BoxConstraints(maxWidth: 500),
       this.preferredContentWidth,
       this.scrollable = true,
+      this.mobilePresentation = false,
       this.onSubmit,
       this.onCancel})
       : super(key: key);
@@ -1355,6 +1361,7 @@ class CustomAlertDialog extends StatelessWidget {
   final BoxConstraints contentBoxConstraints;
   final double? preferredContentWidth;
   final bool scrollable;
+  final bool mobilePresentation;
   final Function()? onSubmit;
   final Function()? onCancel;
 
@@ -1362,6 +1369,80 @@ class CustomAlertDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
+    final modern = mobilePresentation && useMobileModalDesign;
+
+    AlertDialog buildAlert(BuildContext alertContext, List<Widget>? actions) {
+      final width = preferredContentWidth;
+      return AlertDialog(
+          shape: modern
+              ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(28))
+              : null,
+          surfaceTintColor: modern
+              ? Theme.of(alertContext).colorScheme.surfaceTint
+              : null,
+          constraints: width != null
+              ? BoxConstraints.tightFor(width: width + 2 * MyTheme.dialogPadding)
+              : modern
+                  ? const BoxConstraints(minWidth: 280, maxWidth: 560)
+                  : null,
+          scrollable: scrollable,
+          title: title,
+          content: ConstrainedBox(
+            constraints: contentBoxConstraints,
+            child: preferredContentWidth == null
+                ? content
+                : SizedBox(width: preferredContentWidth, child: content),
+          ),
+          actions: actions,
+          actionsAlignment: modern && defaultTargetPlatform == TargetPlatform.iOS
+              ? MainAxisAlignment.center
+              : null,
+          titlePadding: titlePadding ?? MyTheme.dialogTitlePadding(),
+          contentPadding:
+              MyTheme.dialogContentPadding(actions: this.actions is List),
+          actionsPadding: MyTheme.dialogActionsPadding(),
+          buttonPadding: MyTheme.dialogButtonPadding);
+    }
+
+    final themedAlert = modern
+        ? MobileModalScope(
+            child: Builder(
+              builder: (context) {
+                final sourceActions = actions;
+                final colors = Theme.of(context).colorScheme;
+                final dialogActions = sourceActions == null
+                    ? null
+                    : [
+                        for (var index = 0;
+                            index < sourceActions.length;
+                            index++)
+                          TextButtonTheme(
+                            data: TextButtonThemeData(
+                              style: TextButton.styleFrom(
+                                backgroundColor:
+                                    index == sourceActions.length - 1
+                                        ? colors.primary
+                                        : Colors.transparent,
+                                foregroundColor:
+                                    index == sourceActions.length - 1
+                                        ? colors.onPrimary
+                                        : colors.primary,
+                                minimumSize: const Size(0, 48),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 16),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                            ),
+                            child: sourceActions[index],
+                          ),
+                      ];
+                return buildAlert(context, dialogActions);
+              },
+            ),
+          )
+        : buildAlert(context, actions);
 
     return FocusScope(
       autofocus: true,
@@ -1386,25 +1467,7 @@ class CustomAlertDialog extends StatelessWidget {
         }
         return KeyEventResult.ignored;
       },
-      child: AlertDialog(
-          constraints: preferredContentWidth == null
-              ? null
-              : BoxConstraints.tightFor(
-                  width: preferredContentWidth! + 2 * MyTheme.dialogPadding),
-          scrollable: scrollable,
-          title: title,
-          content: ConstrainedBox(
-            constraints: contentBoxConstraints,
-            child: preferredContentWidth == null
-                ? content
-                : SizedBox(width: preferredContentWidth, child: content),
-          ),
-          actions: actions,
-          titlePadding: titlePadding ?? MyTheme.dialogTitlePadding(),
-          contentPadding:
-              MyTheme.dialogContentPadding(actions: actions is List),
-          actionsPadding: MyTheme.dialogActionsPadding(),
-          buttonPadding: MyTheme.dialogButtonPadding),
+      child: themedAlert,
     );
   }
 }
@@ -1537,6 +1600,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   }
   dialogManager.show(
     (setState, close, context) => CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: null,
       content: SelectionArea(child: msgboxContent(type, title, text)),
       actions: buttons,
@@ -3157,6 +3221,7 @@ connect(BuildContext context, String id,
       translate('Checking peer availability and VPN'),
       showCancel: false,
       tag: loadingTag,
+      mobilePresentation: useMobileModalDesign,
     );
     final vpnResult = await AndroidVpnSessionCoordinator.instance.prepare(id);
     gFFI.dialogManager.dismissByTag(loadingTag);

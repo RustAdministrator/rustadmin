@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -334,6 +335,9 @@ class ScamWarningDialogState extends State<ScamWarningDialog> {
     final isButtonLocked = _countdown > 0;
 
     return AlertDialog(
+      constraints: useMobileModalDesign
+          ? const BoxConstraints(minWidth: 280, maxWidth: 560)
+          : null,
       content: ClipRRect(
         borderRadius: BorderRadius.circular(4.0),
         child: SingleChildScrollView(
@@ -354,12 +358,14 @@ class ScamWarningDialogState extends State<ScamWarningDialog> {
                   children: [
                     Icon(Icons.warning_amber_sharp, color: Colors.white),
                     SizedBox(width: 10),
-                    Text(
-                      translate("Warning"),
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 20.0,
+                    Flexible(
+                      child: Text(
+                        translate("Warning"),
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 20.0,
+                        ),
                       ),
                     ),
                   ],
@@ -1104,7 +1110,8 @@ void showScamWarning(BuildContext context, ServerModel serverModel) {
   showDialog(
     context: context,
     builder: (BuildContext context) {
-      return ScamWarningDialog(serverModel: serverModel);
+      final warning = ScamWarningDialog(serverModel: serverModel);
+      return useMobileModalDesign ? MobileModalScope(child: warning) : warning;
     },
   );
 }

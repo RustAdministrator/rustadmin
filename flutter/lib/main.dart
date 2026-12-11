@@ -36,6 +36,7 @@ import 'common.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
+import 'mobile/widgets/mobile_modal.dart';
 import 'models/platform_model.dart';
 
 import 'package:flutter_hbb/plugin/handlers.dart'
@@ -723,12 +724,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           ],
           builder: isAndroid
               ? (context, child) => AccessibilityListener(
-                    child: MediaQuery(
-                      data: MediaQuery.of(context).copyWith(
-                        textScaler: TextScaler.linear(1.0),
-                      ),
-                      child: child ?? Container(),
-                    ),
+                    child: _keepScaleBuilder(context, child),
                   )
               : (context, child) {
                   child = _keepScaleBuilder(context, child);
@@ -750,12 +746,14 @@ class _AppState extends State<App> with WidgetsBindingObserver {
 }
 
 Widget _keepScaleBuilder(BuildContext context, Widget? child) {
-  return MediaQuery(
-    data: MediaQuery.of(context).copyWith(
-      textScaler: TextScaler.linear(1.0),
-    ),
+  final media = MediaQuery.of(context);
+  final fixedScale = MediaQuery(
+    data: media.copyWith(textScaler: TextScaler.noScaling),
     child: child ?? Container(),
   );
+  return isAndroid || isIOS
+      ? MobileSystemTextScaler(scaler: media.textScaler, child: fixedScale)
+      : fixedScale;
 }
 
 _registerEventHandler() {

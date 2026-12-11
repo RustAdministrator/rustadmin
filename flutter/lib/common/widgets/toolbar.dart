@@ -31,12 +31,12 @@ class TTextMenu {
       this.trailingIcon,
       this.divider = false});
 
-  Widget getChild() {
+  Widget getChild({bool wrapLabel = false}) {
     if (trailingIcon != null) {
       return Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          child,
+          wrapLabel ? Flexible(child: child) : child,
           trailingIcon!,
         ],
       );
@@ -178,7 +178,8 @@ handleOsPasswordAction(
   }
 }
 
-List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
+List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi,
+    {VoidCallback? closeMenu}) {
   final ffiModel = ffi.ffiModel;
   final pi = ffiModel.pi;
   final perms = ffiModel.permissions;
@@ -202,14 +203,14 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   if (isDefaultConn && perms['keyboard'] != false) {
     v.add(
       TTextMenu(
-        child: Row(children: [
-          Text(translate(pi.isHeadless ? 'OS Account' : 'OS Password')),
-        ]),
+        child: Text(translate(pi.isHeadless ? 'OS Account' : 'OS Password')),
         trailingIcon: Transform.scale(
           scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
           child: IconButton(
             onPressed: () {
-              if (isMobile && Navigator.canPop(context)) {
+              if (closeMenu != null) {
+                closeMenu();
+              } else if (isMobile && Navigator.canPop(context)) {
                 Navigator.pop(context);
               }
               if (pi.isHeadless) {

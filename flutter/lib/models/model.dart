@@ -30,6 +30,7 @@ import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/hidden_frames.dart';
 import 'package:flutter_hbb/models/native_rgba.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/plugin/manager.dart';
 import 'package:flutter_hbb/plugin/widgets/desc_ui.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -1162,6 +1163,7 @@ class FfiModel with ChangeNotifier {
           color: Theme.of(context).scaffoldBackgroundColor,
           child: Center(
             child: CustomAlertDialog(
+              mobilePresentation: useMobileModalDesign,
               title: null,
               content: msgboxContent(type, title, text),
               actions: [
@@ -1354,6 +1356,7 @@ class FfiModel with ChangeNotifier {
         }
 
         return CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           preferredContentWidth: credentialDialogWidth(context),
           title: Text(translate('Trust this device')),
           content: Column(
@@ -1501,6 +1504,7 @@ class FfiModel with ChangeNotifier {
         }
 
         return CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           preferredContentWidth: credentialDialogWidth(context),
           title: Text(translate(direct
               ? 'Pairing passphrase required'
@@ -1587,6 +1591,7 @@ class FfiModel with ChangeNotifier {
         }
 
         return CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           title: Text(translate('Peer identity changed')),
           content: SelectionArea(
             child: Column(
@@ -1715,10 +1720,14 @@ class FfiModel with ChangeNotifier {
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     ffi.dialogManager.dismissAll();
-    ffi.dialogManager.showLoading(translate('Connecting...'), onCancel: () {
-      reconnectController.stop();
-      closeConnection();
-    });
+    ffi.dialogManager.showLoading(
+      translate('Connecting...'),
+      onCancel: () {
+        reconnectController.stop();
+        closeConnection();
+      },
+      mobilePresentation: useMobileModalDesign,
+    );
   }
 
   Future<void> showRelayHintDialog(
@@ -1755,6 +1764,7 @@ class FfiModel with ChangeNotifier {
           ElevatedButton.styleFrom(backgroundColor: Colors.green[700]);
 
       return CustomAlertDialog(
+        mobilePresentation: useMobileModalDesign,
         title: null,
         content: msgboxContent(type, title, text2),
         actions: [
@@ -1788,6 +1798,7 @@ class FfiModel with ChangeNotifier {
     waitForImageTimer?.cancel();
     dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           title: null,
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             SelectionArea(child: msgboxContent(type, title, text)),

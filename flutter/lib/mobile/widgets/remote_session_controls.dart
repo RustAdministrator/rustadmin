@@ -1,20 +1,18 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../common.dart';
 import '../../common/quality_monitor_settings.dart';
 import '../../common/widgets/shared_viewers.dart';
 import '../../consts.dart';
+import 'mobile_modal.dart';
 
 export 'mobile_remote_text_edit.dart';
 
 const mobileRemoteAccentColor = Color(0xFF0071FF);
 const mobileRemoteAccentActiveColor = Color(0xAA0071FF);
-
-bool get mobileRemoteMenuIsIos =>
-    !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
 Color mobileRemoteToolbarBackgroundColor(BuildContext context) {
   return Theme.of(context).brightness == Brightness.dark
@@ -1767,40 +1765,67 @@ class MobileRemoteMenuItem {
 
 Future<void> showMobileRemotePopupMenu(
   BuildContext context,
-  List<MobileRemoteMenuItem> items,
-) async {
-  final size = MediaQuery.sizeOf(context);
-  const x = 120.0;
-  final menuEntries = <PopupMenuEntry<int>>[];
-  final callbacks = <VoidCallback?>[];
-
-  for (final item in items) {
-    if (item.dividerBefore && menuEntries.isNotEmpty) {
-      menuEntries.add(const PopupMenuDivider());
-    }
-    final index = callbacks.length;
-    callbacks.add(item.onPressed);
-    menuEntries.add(
-      PopupMenuItem<int>(
-        value: index,
-        enabled: item.onPressed != null,
-        child: item.child,
-      ),
+  List<MobileRemoteMenuItem> items, {
+  required Widget title,
+  required OverlayDialogManager dialogManager,
+}) async {
+  if (items.isEmpty) return;
+  final int? selected;
+  if (useMobileModalDesign) {
+    selected = await dialogManager.show<int>(
+      (_, close, __) {
+        final groups = <List<Widget>>[<Widget>[]];
+        for (var index = 0; index < items.length; index++) {
+          final item = items[index];
+          if (item.dividerBefore && groups.last.isNotEmpty) {
+            groups.add(<Widget>[]);
+          }
+          groups.last.add(
+            ListTile(
+              minVerticalPadding: 8,
+              title: item.child,
+              enabled: item.onPressed != null,
+              onTap: item.onPressed == null ? null : () => close(index),
+            ),
+          );
+        }
+        return MobileMenuSheet(
+          title: title,
+          onClose: close,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var index = 0; index < groups.length; index++) ...[
+                if (index > 0) const SizedBox(height: 8),
+                MobileMenuGroup(children: groups[index]),
+              ],
+            ],
+          ),
+        );
+      },
+      clickMaskDismiss: true,
+      backDismiss: true,
+    );
+  } else {
+    final size = MediaQuery.sizeOf(context);
+    const x = 120.0;
+    selected = await showMenu<int>(
+      context: context,
+      position: RelativeRect.fromLTRB(x, size.height, x, size.height),
+      items: [
+        for (var index = 0; index < items.length; index++) ...[
+          if (index > 0 && items[index].dividerBefore) const PopupMenuDivider(),
+          PopupMenuItem<int>(
+            value: index,
+            enabled: items[index].onPressed != null,
+            child: items[index].child,
+          ),
+        ],
+      ],
+      elevation: 8,
     );
   }
-
-  if (menuEntries.isEmpty) {
-    return;
-  }
-  final selected = await showMenu<int>(
-    context: context,
-    position: RelativeRect.fromLTRB(x, size.height, x, size.height),
-    items: menuEntries,
-    elevation: 8,
-  );
-  if (selected != null && selected < callbacks.length) {
-    callbacks[selected]?.call();
-  }
+  if (context.mounted && selected != null) items[selected].onPressed?.call();
 }
 
 class MobileRemoteRadioItem {
@@ -1866,7 +1891,7 @@ Widget mobileRemoteToggleTile({
   required ValueChanged<bool?>? onChanged,
   required Widget title,
 }) {
-  if (mobileRemoteMenuIsIos) {
+  if (useMobileModalDesign) {
     return SwitchListTile.adaptive(
       key: key,
       contentPadding: EdgeInsets.zero,
@@ -1885,83 +1910,6 @@ Widget mobileRemoteToggleTile({
     onChanged: onChanged,
     title: title,
   );
-}
-
-class MobileRemoteFullscreenMenu extends StatelessWidget {
-  const MobileRemoteFullscreenMenu({
-    super.key,
-    required this.title,
-    required this.child,
-    required this.onClose,
-    this.scrollable = false,
-  });
-
-  final String title;
-  final Widget child;
-  final VoidCallback onClose;
-  final bool scrollable;
-
-  @override
-  Widget build(BuildContext context) {
-    final closeLabel = MaterialLocalizations.of(context).closeButtonLabel;
-    final body = scrollable
-        ? SingleChildScrollView(
-            key: const Key('mobile-remote-fullscreen-menu-scroll'),
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            child: child,
-          )
-        : Padding(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            child: child,
-          );
-    return SizedBox.expand(
-      child: Material(
-        key: const Key('mobile-remote-fullscreen-menu'),
-        color: Theme.of(context).colorScheme.surface,
-        child: SafeArea(
-          child: FocusScope(
-            autofocus: true,
-            child: Focus(
-              autofocus: true,
-              onKeyEvent: (_, event) {
-                if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
-                    event.logicalKey == LogicalKeyboardKey.escape) {
-                  onClose();
-                  return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              },
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            title,
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                        ),
-                        IconButton(
-                          key: const Key('mobile-remote-fullscreen-menu-close'),
-                          tooltip: closeLabel,
-                          onPressed: onClose,
-                          icon: const Icon(Icons.close),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(child: body),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 bool mobileVmPhysicalInputEnabled(String storedValue) =>
@@ -2055,8 +2003,21 @@ class _MobileRemoteActionsContentState
 
   @override
   Widget build(BuildContext context) {
+    final useGroups = useMobileModalDesign || Theme.of(context).useMaterial3;
     final section = _section;
     if (section != null) {
+      final rows = <Widget>[
+        if (section.content != null)
+          section.content!
+        else
+          for (final action in section.actions)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+              title: action.child,
+              onTap: action.onPressed,
+            ),
+      ];
       return Column(
         key: Key('mobile-remote-actions-${section.id}'),
         mainAxisSize: MainAxisSize.min,
@@ -2080,20 +2041,49 @@ class _MobileRemoteActionsContentState
             ],
           ),
           const SizedBox(height: 8),
-          if (section.content != null)
-            section.content!
-          else
-            for (final action in section.actions)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                visualDensity: VisualDensity.compact,
-                title: action.child,
-                onTap: action.onPressed,
-              ),
+          if (useGroups) MobileMenuGroup(children: rows) else ...rows,
         ],
       );
     }
 
+    final rows = <Widget>[
+      for (final section in widget.primarySections)
+        if (section.actions.isNotEmpty || section.content != null)
+          ListTile(
+            key: Key('mobile-remote-actions-open-${section.id}'),
+            contentPadding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+            title: section.title,
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => setState(() => _sectionId = section.id),
+          ),
+      for (final item in widget.navigationItems)
+        ListTile(
+          key: Key('mobile-remote-actions-open-${item.id}'),
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: item.child,
+          trailing: const Icon(Icons.chevron_right),
+          onTap: item.onPressed,
+        ),
+      for (final section in widget.sections)
+        if (section.actions.isNotEmpty || section.content != null)
+          ListTile(
+            key: Key('mobile-remote-actions-open-${section.id}'),
+            contentPadding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+            title: section.title,
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => setState(() => _sectionId = section.id),
+          ),
+      for (final action in widget.actions)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: action.child,
+          onTap: action.onPressed,
+        ),
+    ];
     return Column(
       key: const Key('mobile-remote-actions-root'),
       mainAxisSize: MainAxisSize.min,
@@ -2108,42 +2098,7 @@ class _MobileRemoteActionsContentState
           ),
           const SizedBox(height: 8),
         ],
-        for (final section in widget.primarySections)
-          if (section.actions.isNotEmpty || section.content != null)
-            ListTile(
-              key: Key('mobile-remote-actions-open-${section.id}'),
-              contentPadding: EdgeInsets.zero,
-              visualDensity: VisualDensity.compact,
-              title: section.title,
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => setState(() => _sectionId = section.id),
-            ),
-        for (final item in widget.navigationItems)
-          ListTile(
-            key: Key('mobile-remote-actions-open-${item.id}'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            title: item.child,
-            trailing: const Icon(Icons.chevron_right),
-            onTap: item.onPressed,
-          ),
-        for (final section in widget.sections)
-          if (section.actions.isNotEmpty || section.content != null)
-            ListTile(
-              key: Key('mobile-remote-actions-open-${section.id}'),
-              contentPadding: EdgeInsets.zero,
-              visualDensity: VisualDensity.compact,
-              title: section.title,
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => setState(() => _sectionId = section.id),
-            ),
-        for (final action in widget.actions)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            title: action.child,
-            onTap: action.onPressed,
-          ),
+        if (useGroups) MobileMenuGroup(children: rows) else ...rows,
       ],
     );
   }
@@ -2455,6 +2410,7 @@ class _MobileRemoteOptionsContentState
   }
 
   Widget _buildRoot(BuildContext context) {
+    final useGroups = useMobileModalDesign || Theme.of(context).useMaterial3;
     final children = <Widget>[
       if (widget.showTitle) ...[
         Align(
@@ -2514,10 +2470,11 @@ class _MobileRemoteOptionsContentState
       );
     }
     children.addAll(widget.footer);
-    return Column(
+    return KeyedSubtree(
       key: const Key('mobile-remote-options-root'),
-      mainAxisSize: MainAxisSize.min,
-      children: children,
+      child: useGroups
+          ? MobileMenuGroup(children: children)
+          : Column(mainAxisSize: MainAxisSize.min, children: children),
     );
   }
 
@@ -2525,68 +2482,71 @@ class _MobileRemoteOptionsContentState
     BuildContext context,
     List<MobileRemoteRadioSection> sections,
   ) {
+    final useGroups = useMobileModalDesign || Theme.of(context).useMaterial3;
     final firstSection = sections.first;
-    return Column(
+    final children = <Widget>[
+      _backHeader(
+        context,
+        firstSection.heading is Text
+            ? ((firstSection.heading as Text).data ?? firstSection.id)
+            : firstSection.id,
+        _showView,
+      ),
+      for (var index = 0; index < sections.length; index++) ...[
+        if (index > 0) ...[
+          const Divider(),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: DefaultTextStyle.merge(
+              style: Theme.of(context).textTheme.titleSmall,
+              child: sections[index].heading ?? Text(sections[index].id),
+            ),
+          ),
+          const SizedBox(height: 4),
+        ],
+        if (sections[index].items.isNotEmpty)
+          RadioGroup<String>(
+            groupValue:
+                _radioValues[sections[index].id] ?? sections[index].value,
+            onChanged: (value) {
+              if (value == null) return;
+              final section = sections[index];
+              final item = section.items.firstWhere(
+                (candidate) => candidate.value == value,
+              );
+              item.onChanged?.call(value);
+              if (item.commitSelection && item.onChanged != null) {
+                setState(() => _radioValues[section.id] = value);
+              }
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final item in sections[index].items)
+                  RadioListTile<String>(
+                    contentPadding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    value: item.value,
+                    enabled: item.onChanged != null,
+                    title: item.child,
+                  ),
+              ],
+            ),
+          ),
+        if (sections[index].content != null) sections[index].content!,
+        if (sections[index].selectionDetailsBuilder != null)
+          sections[index].selectionDetailsBuilder!(
+            _radioValues[sections[index].id] ?? sections[index].value,
+          ),
+      ],
+    ];
+    return KeyedSubtree(
       key: Key(
         'mobile-remote-options-submenu-${firstSection.resolvedSubmenuId}',
       ),
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _backHeader(
-          context,
-          firstSection.heading is Text
-              ? ((firstSection.heading as Text).data ?? firstSection.id)
-              : firstSection.id,
-          _showView,
-        ),
-        for (var index = 0; index < sections.length; index++) ...[
-          if (index > 0) ...[
-            const Divider(),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: DefaultTextStyle.merge(
-                style: Theme.of(context).textTheme.titleSmall,
-                child: sections[index].heading ?? Text(sections[index].id),
-              ),
-            ),
-            const SizedBox(height: 4),
-          ],
-          if (sections[index].items.isNotEmpty)
-            RadioGroup<String>(
-              groupValue:
-                  _radioValues[sections[index].id] ?? sections[index].value,
-              onChanged: (value) {
-                if (value == null) return;
-                final section = sections[index];
-                final item = section.items.firstWhere(
-                  (candidate) => candidate.value == value,
-                );
-                item.onChanged?.call(value);
-                if (item.commitSelection && item.onChanged != null) {
-                  setState(() => _radioValues[section.id] = value);
-                }
-              },
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (final item in sections[index].items)
-                    RadioListTile<String>(
-                      contentPadding: EdgeInsets.zero,
-                      visualDensity: VisualDensity.compact,
-                      value: item.value,
-                      enabled: item.onChanged != null,
-                      title: item.child,
-                    ),
-                ],
-              ),
-            ),
-          if (sections[index].content != null) sections[index].content!,
-          if (sections[index].selectionDetailsBuilder != null)
-            sections[index].selectionDetailsBuilder!(
-              _radioValues[sections[index].id] ?? sections[index].value,
-            ),
-        ],
-      ],
+      child: useGroups
+          ? MobileMenuGroup(children: children)
+          : Column(mainAxisSize: MainAxisSize.min, children: children),
     );
   }
 

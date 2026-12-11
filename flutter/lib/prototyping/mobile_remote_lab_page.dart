@@ -12,6 +12,7 @@ import 'package:flutter_hbb/common/widgets/edge_thickness_control.dart';
 import 'package:flutter_hbb/common/widgets/mobile_gesture_controller.dart';
 import 'package:flutter_hbb/mobile/mobile_modifier_state.dart';
 import 'package:flutter_hbb/mobile/mobile_viewport.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_session_controls.dart';
 import 'package:flutter_hbb/prototyping/mobile_remote_lab_revision.dart';
 import 'package:path/path.dart' as path;
@@ -292,6 +293,13 @@ const _devicePresets = <_DevicePreset>[
     platform: TargetPlatform.android,
     portraitViewPadding: EdgeInsets.fromLTRB(0, 24, 0, 16),
   ),
+  _DevicePreset(
+    'iPad class · iOS',
+    Size(1024, 1366),
+    2,
+    platform: TargetPlatform.iOS,
+    portraitViewPadding: EdgeInsets.fromLTRB(0, 24, 0, 20),
+  ),
 ];
 
 class _MobileRemoteLabPageState extends State<MobileRemoteLabPage> {
@@ -300,6 +308,7 @@ class _MobileRemoteLabPageState extends State<MobileRemoteLabPage> {
   String _screensDirectory = '';
   String? _loadError;
   bool _portrait = true;
+  double _textScale = 1.0;
   bool _loading = false;
   RemoteLabScenario _scenario = RemoteLabScenario.windowsFullAccess;
 
@@ -628,6 +637,23 @@ class _MobileRemoteLabPageState extends State<MobileRemoteLabPage> {
             },
           ),
           const SizedBox(height: 16),
+          DropdownButtonFormField<double>(
+            initialValue: _textScale,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Text size',
+              border: OutlineInputBorder(),
+            ),
+            items: const [
+              DropdownMenuItem(value: 1.0, child: Text('100%')),
+              DropdownMenuItem(value: 1.5, child: Text('150%')),
+              DropdownMenuItem(value: 2.0, child: Text('200%')),
+            ],
+            onChanged: (value) {
+              if (value != null) setState(() => _textScale = value);
+            },
+          ),
+          const SizedBox(height: 16),
           DropdownButtonFormField<ThemeMode>(
             initialValue: widget.themeMode,
             isExpanded: true,
@@ -697,6 +723,7 @@ class _MobileRemoteLabPageState extends State<MobileRemoteLabPage> {
         Object.hashAll(_monitors),
         _devicePreset.name,
         _portrait,
+        _textScale,
       ),
     );
     final previewTheme = Theme.of(
@@ -741,17 +768,20 @@ class _MobileRemoteLabPageState extends State<MobileRemoteLabPage> {
                           viewPadding: viewPadding,
                           systemGestureInsets: viewPadding,
                         ),
-                        child: ScaffoldMessenger(
-                          child: Navigator(
-                            key: previewNavigatorKey,
-                            onGenerateRoute: (settings) =>
-                                MaterialPageRoute<void>(
-                                  settings: settings,
-                                  builder: (context) => MobileRemotePreview(
-                                    monitors: _monitors,
-                                    scenario: _scenario,
+                        child: MobileSystemTextScaler(
+                          scaler: TextScaler.linear(_textScale),
+                          child: ScaffoldMessenger(
+                            child: Navigator(
+                              key: previewNavigatorKey,
+                              onGenerateRoute: (settings) =>
+                                  MaterialPageRoute<void>(
+                                    settings: settings,
+                                    builder: (context) => MobileRemotePreview(
+                                      monitors: _monitors,
+                                      scenario: _scenario,
+                                    ),
                                   ),
-                                ),
+                            ),
                           ),
                         ),
                       ),
@@ -1593,7 +1623,12 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
   }
 
   Widget _buildPanel(BuildContext context) {
-    final heightFactor = _panel == _RemotePanel.chat ? 0.58 : 0.90;
+    final panel = _panel!;
+    final title = switch (panel) {
+      _RemotePanel.displays => 'Display and session options',
+      _RemotePanel.chat => 'Chat',
+      _RemotePanel.actions => 'More actions',
+    };
     return Material(
       color: Colors.black54,
       child: GestureDetector(
@@ -1608,23 +1643,20 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
           alignment: Alignment.bottomCenter,
           child: GestureDetector(
             onTap: () {},
-            child: FractionallySizedBox(
+            child: KeyedSubtree(
               key: const Key('mobile-lab-bottom-panel'),
-              widthFactor: 1,
-              heightFactor: heightFactor,
-              child: Material(
-                color: Theme.of(context).colorScheme.surface,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(20),
-                ),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
-                  child: switch (_panel!) {
-                    _RemotePanel.displays => _buildDisplayPanel(context),
-                    _RemotePanel.chat => _buildChatPanel(context),
-                    _RemotePanel.actions => _buildActionsPanel(context),
-                  },
-                ),
+              child: MobileMenuSheet(
+                title: Text(title),
+                onClose: () => setState(() {
+                  _panel = null;
+                  _actionSubmenu = null;
+                }),
+                scrollable: panel != _RemotePanel.displays,
+                child: switch (panel) {
+                  _RemotePanel.displays => _buildDisplayPanel(context),
+                  _RemotePanel.chat => _buildChatPanel(context),
+                  _RemotePanel.actions => _buildActionsPanel(context),
+                },
               ),
             ),
           ),
@@ -2027,33 +2059,40 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
   }
 
   Future<void> _showChatMenu() async {
-    // Production opens a voice/text choice only on Android when voice calling
-    // is supported. The Lab's Android device presets model that capability;
-    // iOS opens the text-chat surface directly.
-    if (Theme.of(context).platform != TargetPlatform.android) {
-      setState(() => _panel = _RemotePanel.chat);
-      return;
-    }
-    await showMobileRemotePopupMenu(context, [
-      MobileRemoteMenuItem(
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [Text('Text chat'), Icon(Icons.message)],
+    final isAndroid = Theme.of(context).platform == TargetPlatform.android;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => KeyedSubtree(
+        key: const Key('mobile-lab-bottom-panel'),
+        child: MobileMenuSheet(
+          title: const Text('Chat'),
+          onClose: () => Navigator.of(sheetContext).pop(),
+          child: MobileMenuGroup(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.message_outlined),
+                title: const Text('Text chat'),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  setState(() => _panel = _RemotePanel.chat);
+                },
+              ),
+              if (isAndroid)
+                ListTile(
+                  leading: const Icon(Icons.call_outlined),
+                  title: const Text('Voice call'),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _showPreviewAction('Voice call');
+                  },
+                ),
+            ],
+          ),
         ),
-        onPressed: () {
-          setState(() {
-            _panel = _RemotePanel.chat;
-          });
-        },
       ),
-      MobileRemoteMenuItem(
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [Text('Voice call'), Icon(Icons.call)],
-        ),
-        onPressed: () => _showPreviewAction('Voice call'),
-      ),
-    ]);
+    );
   }
 
   Future<void> _showMoreMenu() async {
@@ -2229,84 +2268,96 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
             'Android device actions',
             () => setState(() => _actionSubmenu = null),
           ),
-          for (final action in _androidActions)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              visualDensity: VisualDensity.compact,
-              title: Text(action),
-              onTap: () {
-                if (action == 'Reset canvas') _resetView();
-                setState(() {
-                  _panel = null;
-                  _actionSubmenu = null;
-                });
-                _showPreviewAction(action);
-              },
-            ),
+          MobileMenuGroup(
+            children: [
+              for (final action in _androidActions)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  title: Text(action),
+                  onTap: () {
+                    if (action == 'Reset canvas') _resetView();
+                    setState(() {
+                      _panel = null;
+                      _actionSubmenu = null;
+                    });
+                    _showPreviewAction(action);
+                  },
+                ),
+            ],
+          ),
         ],
       );
     }
 
+    final navigationItems = <Widget>[
+      ListTile(
+        key: const Key('mobile-lab-actions-chat'),
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        title: const Text('Chat'),
+        onTap: () {
+          setState(() => _panel = null);
+          _showChatMenu();
+        },
+      ),
+      ListTile(
+        key: const Key('mobile-lab-actions-open-keyboard'),
+        contentPadding: EdgeInsets.zero,
+        visualDensity: VisualDensity.compact,
+        title: const Text('Keyboard settings'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () =>
+            setState(() => _actionSubmenu = _LabActionSubmenu.keyboard),
+      ),
+      if (!widget.scenario.viewOnly)
+        ListTile(
+          key: const Key('mobile-lab-actions-open-custom-buttons'),
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: const Text('Customize keyboard buttons'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => setState(() => _showCustomButtonEditor = true),
+        ),
+      if (widget.scenario.peerIsAndroid)
+        ListTile(
+          key: const Key('mobile-lab-actions-open-android'),
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: const Text('Android device actions'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () =>
+              setState(() => _actionSubmenu = _LabActionSubmenu.android),
+        ),
+    ];
+    final sessionItems = <Widget>[
+      for (final action in _sessionActions)
+        ListTile(
+          key: Key('mobile-lab-session-action-$action'),
+          contentPadding: EdgeInsets.zero,
+          visualDensity: VisualDensity.compact,
+          title: Text(action),
+          onTap: () {
+            if (action == 'Reset canvas') _resetView();
+            setState(() {
+              _panel = null;
+              _actionSubmenu = null;
+            });
+            _showPreviewAction(action);
+          },
+        ),
+    ];
     return Column(
       key: const Key('mobile-lab-actions-root'),
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('More actions', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        ListTile(
-          key: const Key('mobile-lab-actions-chat'),
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          title: const Text('Chat'),
-          onTap: () {
-            setState(() => _panel = null);
-            _showChatMenu();
-          },
-        ),
-        ListTile(
-          key: const Key('mobile-lab-actions-open-keyboard'),
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          title: const Text('Keyboard settings'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () =>
-              setState(() => _actionSubmenu = _LabActionSubmenu.keyboard),
-        ),
-        if (!widget.scenario.viewOnly)
-          ListTile(
-            key: const Key('mobile-lab-actions-open-custom-buttons'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            title: const Text('Customize keyboard buttons'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => setState(() => _showCustomButtonEditor = true),
-          ),
-        if (widget.scenario.peerIsAndroid)
-          ListTile(
-            key: const Key('mobile-lab-actions-open-android'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            title: const Text('Android device actions'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () =>
-                setState(() => _actionSubmenu = _LabActionSubmenu.android),
-          ),
-        for (final action in _sessionActions)
-          ListTile(
-            key: Key('mobile-lab-session-action-$action'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            title: Text(action),
-            onTap: () {
-              if (action == 'Reset canvas') _resetView();
-              setState(() {
-                _panel = null;
-                _actionSubmenu = null;
-              });
-              _showPreviewAction(action);
-            },
-          ),
+        if (navigationItems.isNotEmpty)
+          MobileMenuGroup(children: navigationItems),
+        if (sessionItems.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          MobileMenuGroup(children: sessionItems),
+        ],
       ],
     );
   }
@@ -2419,28 +2470,33 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
 
   Future<void> _showResolutionMenu() async {
     var selected = '2560x1440';
-    await showDialog<void>(
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setDialogState) => MobileMenuSheet(
           title: const Text('Resolution'),
-          content: RadioGroup<String>(
-            groupValue: selected,
-            onChanged: (value) {
-              if (value != null) {
-                setDialogState(() {
-                  selected = value;
-                });
-              }
-            },
-            child: const Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                RadioListTile(value: '1920x1080', title: Text('1920x1080')),
-                RadioListTile(value: '2560x1440', title: Text('2560x1440')),
-                RadioListTile(value: '3840x2160', title: Text('3840x2160')),
-              ],
-            ),
+          onClose: () => Navigator.of(sheetContext).pop(),
+          child: MobileMenuGroup(
+            children: [
+              RadioGroup<String>(
+                groupValue: selected,
+                onChanged: (value) {
+                  if (value != null) {
+                    setDialogState(() => selected = value);
+                  }
+                },
+                child: const Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    RadioListTile(value: '1920x1080', title: Text('1920x1080')),
+                    RadioListTile(value: '2560x1440', title: Text('2560x1440')),
+                    RadioListTile(value: '3840x2160', title: Text('3840x2160')),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -2449,31 +2505,40 @@ class _MobileRemotePreviewState extends State<MobileRemotePreview> {
 
   Future<void> _showVirtualDisplayMenu() async {
     final enabled = <bool>[true, false, false, false];
-    await showDialog<void>(
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setDialogState) => MobileMenuSheet(
           title: const Text('Virtual display'),
-          content: Column(
+          onClose: () => Navigator.of(sheetContext).pop(),
+          child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (var index = 0; index < enabled.length; index++)
-                CheckboxListTile(
-                  value: enabled[index],
-                  title: Text('Virtual display ${index + 1}'),
-                  onChanged: (value) {
+              MobileMenuGroup(
+                children: [
+                  for (var index = 0; index < enabled.length; index++)
+                    CheckboxListTile(
+                      value: enabled[index],
+                      title: Text('Virtual display ${index + 1}'),
+                      onChanged: (value) {
+                        setDialogState(() => enabled[index] = value ?? false);
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () {
                     setDialogState(() {
-                      enabled[index] = value ?? false;
+                      enabled.fillRange(0, enabled.length, false);
                     });
                   },
+                  child: const Text('Plug out all'),
                 ),
-              TextButton(
-                onPressed: () {
-                  setDialogState(() {
-                    enabled.fillRange(0, enabled.length, false);
-                  });
-                },
-                child: const Text('Plug out all'),
               ),
             ],
           ),

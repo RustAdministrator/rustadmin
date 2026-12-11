@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _CredentialBridge implements Rustadmin {
@@ -20,6 +21,8 @@ Widget dialog({
   required int fields,
   String description = '',
   String title = 'Credentials',
+  bool mobilePresentation = false,
+  bool includeCancel = false,
 }) => MaterialApp(
   // Ahem is wider than UI fonts; keep the reference title below the width cap.
   theme: MyTheme.lightTheme.copyWith(
@@ -30,6 +33,7 @@ Widget dialog({
   home: Scaffold(
     body: Builder(
       builder: (context) => CustomAlertDialog(
+        mobilePresentation: mobilePresentation,
         preferredContentWidth: credentialDialogWidth(context),
         title: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -47,7 +51,11 @@ Widget dialog({
               TextField(decoration: InputDecoration(labelText: 'Field $i')),
           ],
         ),
-        actions: [TextButton(onPressed: () {}, child: const Text('Continue'))],
+        actions: [
+          if (includeCancel)
+            TextButton(onPressed: () {}, child: const Text('Cancel')),
+          TextButton(onPressed: () {}, child: const Text('Continue')),
+        ],
       ),
     ),
   ),
@@ -112,4 +120,22 @@ void main() {
     expect(tester.getBottomRight(find.text('Continue')).dy, lessThan(420));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'mobile credential dialogs use the modern scoped presentation',
+    (tester) async {
+      await tester.pumpWidget(
+        dialog(fields: 1, mobilePresentation: true, includeCancel: true),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(MobileModalScope), findsOneWidget);
+      expect(find.byType(TextButton), findsNWidgets(2));
+      expect(find.byType(TextButtonTheme), findsNWidgets(2));
+      final alert = tester.widget<AlertDialog>(find.byType(AlertDialog));
+      expect(alert.shape, isA<RoundedRectangleBorder>());
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}),
+  );
 }

@@ -16,6 +16,7 @@ import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_session_controls.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_text_input.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
@@ -229,6 +230,7 @@ class _RemotePageState extends State<RemotePage>
         gFFI.dialogManager.showLoading(
           translate('Reconnecting...'),
           onCancel: _requestDisconnect,
+          mobilePresentation: true,
         );
       },
       onReconnectFailed: (error, stackTrace) {
@@ -277,6 +279,7 @@ class _RemotePageState extends State<RemotePage>
       gFFI.dialogManager.showLoading(
         translate('Connecting...'),
         onCancel: closeConnection,
+        mobilePresentation: true,
       );
       unawaited(_startConnection());
     });
@@ -1032,7 +1035,10 @@ class _RemotePageState extends State<RemotePage>
                         context, gFFI, showTests: true,
                       ),
                     ),
-                  ]);
+                  ],
+                    title: Text(translate('Clipboard diagnostics')),
+                    dialogManager: gFFI.dialogManager,
+                  );
                 }
               : null,
           showInputControls:
@@ -1212,7 +1218,6 @@ class _RemotePageState extends State<RemotePage>
   void showActions(String id) async {
     final modeEpoch = _keyboardInputModes.epoch;
     final mobileActionMenus = _getMobileActionMenus();
-    final menus = toolbarControls(context, id, gFFI);
     final keyboardToggles = toolbarKeyboardToggles(gFFI);
     final currentKeyboardMode =
         await bind.sessionGetKeyboardMode(sessionId: gFFI.sessionId) ??
@@ -1288,9 +1293,15 @@ class _RemotePageState extends State<RemotePage>
     gFFI.dialogManager
         .show(
           (setDialogState, close, dialogContext) {
+            final menus = toolbarControls(
+              context,
+              id,
+              gFFI,
+              closeMenu: close,
+            );
             MobileRemoteActionItem actionItem(TTextMenu menu) =>
                 MobileRemoteActionItem(
-                  child: menu.getChild(),
+                  child: menu.getChild(wrapLabel: useMobileModalDesign),
                   onPressed: menu.onPressed == null
                       ? null
                       : () {
@@ -1306,7 +1317,7 @@ class _RemotePageState extends State<RemotePage>
               onClose: close,
               scrollable: true,
               child: MobileRemoteActionsContent(
-                showTitle: !mobileRemoteMenuIsIos,
+                showTitle: !useMobileModalDesign,
                 primarySections: [
                   if (gFFI.ffiModel.keyboard)
                     MobileRemoteActionSection(
@@ -1564,10 +1575,13 @@ class _RemotePageState extends State<RemotePage>
       await showMobileRemotePopupMenu(context, [
         for (final menu in menus)
           MobileRemoteMenuItem(
-            child: menu.getChild(),
+            child: menu.getChild(wrapLabel: useMobileModalDesign),
             onPressed: menu.onPressed,
           ),
-      ]);
+        ],
+        title: Text(translate('Chat')),
+        dialogManager: gFFI.dialogManager,
+      );
     });
   }
 
@@ -1920,9 +1934,9 @@ Widget _mobileRemoteMenuDialog({
   required Widget child,
   required bool scrollable,
 }) {
-  if (mobileRemoteMenuIsIos) {
-    return MobileRemoteFullscreenMenu(
-      title: title,
+  if (useMobileModalDesign) {
+    return MobileMenuSheet(
+      title: Text(title),
       onClose: onClose,
       scrollable: scrollable,
       child: child,
@@ -1954,6 +1968,7 @@ void showOptions(
   required ValueChanged<MobileCursorInertiaSettings>
   onCursorInertiaSettingsChanged,
 }) async {
+  final menuEpoch = gFFI.screenViewAuthority.epoch;
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -2106,6 +2121,8 @@ void showOptions(
     }
   }
 
+  if (!context.mounted || !gFFI.screenViewAuthority.accepts(menuEpoch)) return;
+
   dialogManager
       .show(
         (setState, close, context) {
@@ -2143,7 +2160,7 @@ void showOptions(
             onClose: close,
             scrollable: false,
             child: MobileRemoteOptionsContent(
-              showTitle: !mobileRemoteMenuIsIos,
+              showTitle: !useMobileModalDesign,
               header: [
                 ...displays,
                 if (pi.displays.length > 1)
@@ -2409,6 +2426,16 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
           .show(
             (setState, close, context) {
               final children = getVirtualDisplayMenuChildren(ffi, id, close);
+              if (useMobileModalDesign) {
+                return Align(
+                  alignment: Alignment.bottomCenter,
+                  child: MobileMenuSheet(
+                    title: Text(translate('Virtual display')),
+                    onClose: close,
+                    child: MobileMenuGroup(children: children),
+                  ),
+                );
+              }
               return CustomAlertDialog(
                 title: Text(translate('Virtual display')),
                 content: Column(
@@ -2461,6 +2488,16 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
                     ),
                   )
                   .toList();
+              if (useMobileModalDesign) {
+                return Align(
+                  alignment: Alignment.bottomCenter,
+                  child: MobileMenuSheet(
+                    title: Text(translate('Resolution')),
+                    onClose: close,
+                    child: MobileMenuGroup(children: children),
+                  ),
+                );
+              }
               return CustomAlertDialog(
                 title: Text(translate('Resolution')),
                 content: Column(

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../common.dart';
+import '../../mobile/widgets/mobile_modal.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/session_event.dart';
@@ -76,8 +77,28 @@ Future<void> confirmSharedViewerDisconnect(
   required String title,
   int? viewerId,
 }) async {
-  final roster = ffi.ffiModel.sharedViewers;
-  bool canDisconnect() =>
+  final request = _ViewerDisconnect(ffi, selfId, epoch, title, viewerId);
+  if (await request.confirm() == true) await request.send();
+}
+
+class _ViewerDisconnect {
+  const _ViewerDisconnect(
+    this.ffi,
+    this.selfId,
+    this.epoch,
+    this.title,
+    this.viewerId,
+  );
+
+  final FFI ffi;
+  final int? selfId;
+  final int epoch;
+  final String title;
+  final int? viewerId;
+
+  SharedViewersModel get roster => ffi.ffiModel.sharedViewers;
+
+  bool get canDisconnect =>
       ffi.screenViewAuthority.accepts(epoch) &&
       roster.canDisconnect &&
       roster.selfId == selfId &&
@@ -85,62 +106,74 @@ Future<void> confirmSharedViewerDisconnect(
         (v) => v.id != selfId && (viewerId == null || v.id == viewerId),
       );
 
-  if (!canDisconnect()) return;
-  final confirmed = await ffi.dialogManager.show<bool>((_, close, __) {
-    return ListenableBuilder(
-      listenable: roster,
-      builder: (context, _) {
-        final confirm = canDisconnect() ? () => close(true) : null;
-        return CustomAlertDialog(
-          title: Text(title),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (viewerId == null) ...[
-                Text(
-                  '${translate('Viewers to disconnect')} '
-                  '(${roster.viewers.where((v) => v.id != selfId).length})',
+  Future<bool?> confirm() async {
+    if (!canDisconnect) return false;
+    final confirmed = await ffi.dialogManager.show<bool>(
+      (_, close, __) {
+        return ListenableBuilder(
+          listenable: roster,
+          builder: (context, _) {
+            final confirm = canDisconnect ? () => close(true) : null;
+            return CustomAlertDialog(
+              mobilePresentation: true,
+              title: Text(title),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (viewerId == null) ...[
+                    Text(
+                      '${translate('Viewers to disconnect')} '
+                      '(${roster.viewers.where((v) => v.id != selfId).length})',
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  Text(translate('Your connection will stay open.')),
+                ],
+              ),
+              actions: [
+                dialogButton(
+                  'Cancel',
+                  onPressed: () => close(false),
+                  isOutline: true,
                 ),
-                const SizedBox(height: 8),
+                dialogButton('Disconnect', onPressed: confirm),
               ],
-              Text(translate('Your connection will stay open.')),
-            ],
-          ),
-          actions: [
-            dialogButton(
-              'Cancel',
-              onPressed: () => close(false),
-              isOutline: true,
-            ),
-            dialogButton('Disconnect', onPressed: confirm),
-          ],
-          onSubmit: confirm,
-          onCancel: () => close(false),
+              onSubmit: confirm,
+              onCancel: () => close(false),
+            );
+          },
         );
       },
+      backDismiss: isMobile || useMobileModalDesign,
+      backResult: false,
     );
-  }, backDismiss: isMobile);
-  if (confirmed != true || !canDisconnect()) return;
-  if (viewerId != null) {
-    await bind.sessionDisconnectSharedViewer(
-      sessionId: ffi.sessionId,
-      viewerId: viewerId,
-    );
-  } else if (roster.supportsDisconnectOthers) {
-    await bind.sessionDisconnectOtherViewers(sessionId: ffi.sessionId);
-  } else {
-    // Hosts at revision 283 accept one viewer ID per command.
-    await Future.wait(
-      roster.viewers
-          .where((v) => v.id != selfId)
-          .map(
-            (v) => bind.sessionDisconnectSharedViewer(
-              sessionId: ffi.sessionId,
-              viewerId: v.id,
+    return confirmed == null ? null : confirmed && canDisconnect;
+  }
+
+  Future<void> send() async {
+    if (!canDisconnect) return;
+    final targetId = viewerId;
+    if (targetId != null) {
+      await bind.sessionDisconnectSharedViewer(
+        sessionId: ffi.sessionId,
+        viewerId: targetId,
+      );
+    } else if (roster.supportsDisconnectOthers) {
+      await bind.sessionDisconnectOtherViewers(sessionId: ffi.sessionId);
+    } else {
+      // Hosts at revision 283 accept one viewer ID per command.
+      await Future.wait(
+        roster.viewers
+            .where((v) => v.id != selfId)
+            .map(
+              (v) => bind.sessionDisconnectSharedViewer(
+                sessionId: ffi.sessionId,
+                viewerId: v.id,
+              ),
             ),
-          ),
-    );
+      );
+    }
   }
 }
 
@@ -148,70 +181,114 @@ Future<void> showSharedViewersDialog(FFI ffi) async {
   final roster = ffi.ffiModel.sharedViewers;
   final epoch = ffi.screenViewAuthority.epoch;
   if (!roster.isShared || !ffi.screenViewAuthority.accepts(epoch)) return;
-  await ffi.dialogManager.show<void>((_, close, __) {
-    return ListenableBuilder(
-      listenable: roster,
-      builder: (context, _) {
-        final viewers = ffi.screenViewAuthority.accepts(epoch)
-            ? roster.viewers
-            : const <SharedViewerValue>[];
-        final selfId = roster.selfId;
-        final canDisconnect = viewers.length > 1 && roster.canDisconnect;
-        return CustomAlertDialog(
-          title: Text('${translate('Connected viewers')} (${viewers.length})'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ...labeledSharedViewers(viewers).map((entry) {
-                final (viewer, label) = entry;
-                final isSelf = viewer.id == selfId;
-                final disconnectTitle = translate(
-                  'Disconnect {}?',
-                ).replaceFirst('{}', label);
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    isSelf ? Icons.person_outline : Icons.computer_outlined,
-                  ),
-                  title: Text(label),
-                  subtitle: isSelf ? Text(translate('This connection')) : null,
-                  trailing: canDisconnect && !isSelf
-                      ? IconButton(
-                          icon: const Icon(Icons.person_remove_outlined),
-                          tooltip: disconnectTitle,
-                          onPressed: () => unawaited(
-                            confirmSharedViewerDisconnect(
-                              ffi,
-                              selfId: selfId,
-                              epoch: epoch,
-                              title: disconnectTitle,
-                              viewerId: viewer.id,
-                            ),
-                          ),
-                        )
-                      : null,
-                );
-              }),
-            ],
-          ),
-          actions: [
-            if (canDisconnect)
-              dialogButton(
-                'Disconnect Other',
-                onPressed: () => unawaited(
-                  confirmSharedViewerDisconnect(
-                    ffi,
-                    selfId: selfId,
-                    epoch: epoch,
-                    title: translate('Disconnect all other viewers?'),
-                  ),
+  final mobile = useMobileModalDesign;
+  while (ffi.screenViewAuthority.accepts(epoch)) {
+    final request = await ffi.dialogManager.show<_ViewerDisconnect>((
+      _,
+      close,
+      __,
+    ) {
+      return ListenableBuilder(
+        listenable: roster,
+        builder: (context, _) {
+          final viewers = ffi.screenViewAuthority.accepts(epoch)
+              ? roster.viewers
+              : const <SharedViewerValue>[];
+          final selfId = roster.selfId;
+          final canDisconnect = viewers.length > 1 && roster.canDisconnect;
+          final title = Text(
+            '${translate('Connected viewers')} (${viewers.length})',
+          );
+
+          void disconnect(String title, [int? viewerId]) {
+            final request = _ViewerDisconnect(
+              ffi,
+              selfId,
+              epoch,
+              title,
+              viewerId,
+            );
+            if (mobile) {
+              close(request);
+            } else {
+              unawaited(() async {
+                if (await request.confirm() == true) await request.send();
+              }());
+            }
+          }
+
+          final rows = [
+            for (final (viewer, label) in labeledSharedViewers(viewers))
+              ListTile(
+                key: ValueKey(viewer.id),
+                contentPadding: mobile ? null : EdgeInsets.zero,
+                leading: Icon(
+                  viewer.id == selfId
+                      ? Icons.person_outline
+                      : Icons.computer_outlined,
                 ),
+                title: Text(label),
+                subtitle: viewer.id == selfId
+                    ? Text(translate('This connection'))
+                    : null,
+                trailing: canDisconnect && viewer.id != selfId
+                    ? IconButton(
+                        icon: const Icon(Icons.person_remove_outlined),
+                        tooltip: translate(
+                          'Disconnect {}?',
+                        ).replaceFirst('{}', label),
+                        onPressed: () => disconnect(
+                          translate('Disconnect {}?').replaceFirst('{}', label),
+                          viewer.id,
+                        ),
+                      )
+                    : null,
               ),
-            dialogButton('Close', onPressed: () => close(), isOutline: true),
-          ],
-          onCancel: () => close(),
-        );
-      },
-    );
-  }, backDismiss: true);
+          ];
+          void disconnectOthers() =>
+              disconnect(translate('Disconnect all other viewers?'));
+          if (mobile) {
+            return MobileMenuSheet(
+              title: title,
+              onClose: () => close(),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MobileMenuGroup(children: rows),
+                  if (canDisconnect) ...[
+                    const SizedBox(height: 8),
+                    MobileMenuGroup(
+                      children: [
+                        ListTile(
+                          leading: const Icon(Icons.group_remove_outlined),
+                          title: Text(translate('Disconnect Other')),
+                          textColor: Theme.of(context).colorScheme.error,
+                          iconColor: Theme.of(context).colorScheme.error,
+                          onTap: disconnectOthers,
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            );
+          }
+          return CustomAlertDialog(
+            title: title,
+            content: Column(mainAxisSize: MainAxisSize.min, children: rows),
+            actions: [
+              if (canDisconnect)
+                dialogButton('Disconnect Other', onPressed: disconnectOthers),
+              dialogButton('Close', onPressed: () => close(), isOutline: true),
+            ],
+            onCancel: () => close(),
+          );
+        },
+      );
+    }, backDismiss: true);
+    if (request == null) return;
+    final confirmed = await request.confirm();
+    if (confirmed == null) return;
+    if (confirmed) unawaited(request.send());
+  }
 }

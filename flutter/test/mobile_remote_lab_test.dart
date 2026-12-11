@@ -818,11 +818,10 @@ void main() {
 
     await tester.tap(find.byTooltip('Display and session options'));
     await tester.pumpAndSettle();
-    final panelRect = tester.getRect(
-      find.byKey(const Key('mobile-lab-bottom-panel')),
-    );
+    final panelRect = tester.getRect(find.byKey(const Key('mobile-menu-sheet')));
     final previewRect = tester.getRect(find.byType(MobileRemotePreview));
-    expect(panelRect.height / previewRect.height, closeTo(0.90, 0.01));
+    expect(panelRect.bottom, closeTo(previewRect.bottom, 0.01));
+    expect(panelRect.height, lessThanOrEqualTo(previewRect.height));
     expect(find.byKey(const Key('mobile-remote-options-root')), findsOneWidget);
     expect(find.text('View scale'), findsOneWidget);
     expect(find.text('Screen scrolling'), findsOneWidget);
