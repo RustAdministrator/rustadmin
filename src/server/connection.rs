@@ -8737,7 +8737,11 @@ impl Connection {
                     if follow != self.follow_text_input_focus {
                         log::info!("#{} follow text input focus: {}", id, follow);
                         self.follow_text_input_focus = follow;
-                        self.text_input_focus = Default::default();
+                        self.text_input_focus = if follow {
+                            super::text_input_focus::TextInputFocusFollower::following()
+                        } else {
+                            Default::default()
+                        };
                     }
                 }
             }
