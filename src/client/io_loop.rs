@@ -3924,6 +3924,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             c
                         );
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
+                        #[cfg(feature = "flutter")]
+                        if c == client::WAYLAND_SIGN_IN_SWITCHING {
+                            self.handler.msgbox("wayland-sign-in", "Connection Error", &c, "");
+                            return false;
+                        }
                         self.handler.msgbox("error", "Connection Error", &c, "");
                         return false;
                     }

@@ -4560,6 +4560,10 @@ impl Connection {
             return keep_alive;
         }
         self.apply_session_permission_defaults();
+        #[cfg(all(target_os = "linux", feature = "drm"))]
+        if self.switch_to_wayland_sign_in().await {
+            return false;
+        }
         #[cfg(target_os = "linux")]
         let greeter_capture = if self.is_remote() && crate::platform::linux::is_login_screen_wayland() {
             let probe = tokio::task::spawn_blocking(super::greeter::probe).await;
@@ -4992,6 +4996,64 @@ impl Connection {
                 self.try_sub_monitor_services();
             }
         }
+        true
+    }
+
+    #[cfg(all(target_os = "linux", feature = "drm"))]
+    async fn switch_to_wayland_sign_in(&mut self) -> bool {
+        if !self.is_remote()
+            || !self.peer_keyboard_enabled()
+            || self.options_in_login.as_ref().is_some_and(|options| {
+                options.disable_keyboard.enum_value_or_default() == BoolOption::Yes
+            })
+            || !crate::ipc::drm::enabled()
+        {
+            return false;
+        }
+        static LAST_SWITCH: tokio::sync::Mutex<Option<(String, Instant, bool)>> =
+            tokio::sync::Mutex::const_new(None);
+        let mut last_switch = LAST_SWITCH.lock().await;
+        let sign_in = match tokio::task::spawn_blocking(super::greeter::GdmSignIn::prepare).await {
+            Ok(Ok(Some(sign_in))) => sign_in,
+            Ok(Ok(None)) => return false,
+            Ok(Err(error)) => {
+                log::warn!("Could not prepare the Wayland sign-in screen: {error}");
+                return false;
+            }
+            Err(error) => {
+                log::warn!("Wayland sign-in preparation stopped: {error}");
+                return false;
+            }
+        };
+        if self.session_connection_policy_denial_reason().is_some()
+            || self.session_permission_suspended("keyboard")
+        {
+            return false;
+        }
+        const SWITCH_WINDOW: Duration = Duration::from_secs(5);
+        let reason = crate::client::WAYLAND_SIGN_IN_SWITCHING;
+        if let Some((id, at, started)) = last_switch.as_ref() {
+            if id == &sign_in.session_id && at.elapsed() < SWITCH_WINDOW {
+                if *started {
+                    self.close_for_wayland_transition(reason, false).await;
+                }
+                return *started;
+            }
+        }
+        let session_id = sign_in.session_id.clone();
+        // Send before switching seats since the supervisor replaces this server.
+        self.send_close_reason(reason).await;
+        let result = tokio::task::spawn_blocking(move || sign_in.show())
+            .await
+            .unwrap_or_else(|error| Err(error.into()));
+        *last_switch = Some((session_id, Instant::now(), result.is_ok()));
+        match result {
+            Ok(()) => {
+                log::info!("Opened the physical GDM sign-in screen for an authenticated viewer")
+            }
+            Err(error) => log::warn!("Could not open the physical GDM sign-in screen: {error}"),
+        }
+        self.on_close(reason, false).await;
         true
     }
 
@@ -13957,7 +14019,11 @@ mod test {
     #[cfg(target_os = "linux")]
     #[test]
     fn wayland_transition_close_reasons_retry_in_the_same_viewer() {
-        for reason in [GREETER_HANDOVER_REASON, WAYLAND_DESKTOP_CLOSING_REASON] {
+        for reason in [
+            GREETER_HANDOVER_REASON,
+            WAYLAND_DESKTOP_CLOSING_REASON,
+            crate::client::WAYLAND_SIGN_IN_SWITCHING,
+        ] {
             assert!(crate::client::check_if_retry(
                 "error",
                 "Connection Error",

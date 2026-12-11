@@ -115,34 +115,45 @@ pub(super) fn drm_enabled() -> bool {
 }
 
 pub(super) fn physical_session_locked() -> bool {
-    let Ok(process) = std::fs::metadata("/proc/self") else {
-        return false;
-    };
-    let Ok(seat) = std::process::Command::new("loginctl")
+    locked_physical_session().is_some()
+}
+
+pub(super) fn locked_physical_session() -> Option<String> {
+    let uid = std::fs::metadata("/proc/self").ok()?.uid();
+    let seat = std::process::Command::new("loginctl")
         .args(["show-seat", "seat0", "-p", "ActiveSession", "--value"])
         .output()
-    else {
-        return false;
-    };
-    let session = String::from_utf8_lossy(&seat.stdout);
-    let session = session.trim();
+        .ok()?;
+    let session = std::str::from_utf8(&seat.stdout).ok()?.trim();
     if !seat.status.success() || session.is_empty() {
-        return false;
+        return None;
     }
-    let Ok(properties) = std::process::Command::new("loginctl")
-        .args(["show-session", session, "-p", "User", "-p", "Type", "-p", "LockedHint"])
+    let properties = std::process::Command::new("loginctl")
+        .args([
+            "show-session", session, "-p", "User", "-p", "Type", "-p", "LockedHint", "-p", "Class",
+            "-p", "Remote", "-p", "Active",
+        ])
         .output()
-    else {
-        return false;
-    };
-    if !properties.status.success() {
-        return false;
-    }
-    let properties = String::from_utf8_lossy(&properties.stdout);
-    properties.lines().any(|line| {
-        line.strip_prefix("User=").and_then(|uid| uid.parse().ok()) == Some(process.uid())
-    }) && properties.lines().any(|line| line == "Type=wayland")
-        && properties.lines().any(|line| line == "LockedHint=yes")
+        .ok()?;
+    let is_locked = properties.status.success()
+        && is_locked_local_wayland_session(std::str::from_utf8(&properties.stdout).ok()?, uid);
+    is_locked.then(|| session.to_owned())
+}
+
+fn is_locked_local_wayland_session(properties: &str, uid: u32) -> bool {
+    uid != 0
+        && properties.lines().any(|line| {
+            line.strip_prefix("User=").and_then(|id| id.parse().ok()) == Some(uid)
+        })
+        && [
+            "Type=wayland",
+            "LockedHint=yes",
+            "Class=user",
+            "Remote=no",
+            "Active=yes",
+        ]
+        .into_iter()
+        .all(|property| properties.lines().any(|line| line == property))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -416,6 +427,24 @@ pub fn common_get_error() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_switch_requires_the_active_locked_local_wayland_owner() {
+        let properties = "User=1000\nType=wayland\nLockedHint=yes\nClass=user\nRemote=no\nActive=yes";
+        assert!(is_locked_local_wayland_session(properties, 1000));
+        assert!(!is_locked_local_wayland_session(properties, 0));
+        assert!(!is_locked_local_wayland_session(properties, 1001));
+        for (current, replacement) in [
+            ("Type=wayland", "Type=x11"),
+            ("LockedHint=yes", "LockedHint=no"),
+            ("Class=user", "Class=greeter"),
+            ("Remote=no", "Remote=yes"),
+            ("Active=yes", "Active=no"),
+        ] {
+            let other = properties.replace(current, replacement);
+            assert!(!is_locked_local_wayland_session(&other, 1000), "{other}");
+        }
+    }
 
     #[test]
     fn dbus_reply_timeout_returns_to_the_connection() {

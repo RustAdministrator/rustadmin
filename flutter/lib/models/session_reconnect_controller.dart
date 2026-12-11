@@ -36,6 +36,7 @@ class SessionReconnectController {
 
   Duration get nextRetryDelay => Duration(seconds: _retrySeconds);
   bool get isRestarting => _restartFuture != null;
+  bool get isRetryingOffline => _offlineSince != null;
 
   void sessionStarted() {
     _stopped = false;

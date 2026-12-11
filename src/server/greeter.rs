@@ -24,6 +24,63 @@ const MAX_PNG_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_DIMENSION: u32 = 8192;
 static CAPTURE: Mutex<Option<GreeterCapture>> = Mutex::new(None);
 
+#[cfg(feature = "drm")]
+pub(super) struct GdmSignIn {
+    pub(super) session_id: String,
+    bus: dbus::blocking::Connection,
+    manager: String,
+}
+
+#[cfg(feature = "drm")]
+impl GdmSignIn {
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    pub(super) fn prepare() -> ResultType<Option<Self>> {
+        // The physical greeter needs the companion to relay keyboard and mouse.
+        if !std::path::Path::new("/usr/lib/rustadmin-greeter-video/launch").is_file() {
+            return Ok(None);
+        }
+        let Some(session_id) = super::wayland::locked_physical_session() else {
+            return Ok(None);
+        };
+        let bus = dbus::blocking::Connection::new_system()?;
+        let (manager,): (String,) = bus
+            .with_proxy(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                Self::TIMEOUT,
+            )
+            .method_call(
+                "org.freedesktop.DBus",
+                "GetNameOwner",
+                ("org.gnome.DisplayManager",),
+            )?;
+        Ok(Some(Self {
+            session_id,
+            bus,
+            manager,
+        }))
+    }
+
+    pub(super) fn show(self) -> ResultType<()> {
+        // The seat can change while the viewer receives the reconnect notice.
+        if super::wayland::locked_physical_session().as_deref() != Some(self.session_id.as_str()) {
+            bail!("The active locked Wayland session changed");
+        }
+        // Use GDM's Switch User route. GDM authenticates the OS account and can
+        // reactivate the existing session instead of starting a new desktop.
+        const FACTORY: &str = "org.gnome.DisplayManager.LocalDisplayFactory";
+        let (_display,): (dbus::Path<'static>,) = self.bus
+            .with_proxy(
+                self.manager.as_str(),
+                "/org/gnome/DisplayManager/LocalDisplayFactory",
+                Self::TIMEOUT,
+            )
+            .method_call(FACTORY, "CreateTransientDisplay", ())?;
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 enum Source {
     Png,
