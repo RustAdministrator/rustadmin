@@ -346,10 +346,9 @@ void main() {
                 for (var i = 1; i <= 12; i++) 'F$i',
             ],
             if (!isMac) 'pause-break': ['Pause', 'Break'],
-            if (!isMac) 'locks': ['CapsLock', 'ScrollLock'],
             'other': [
               'More keys',
-              if (!isMac) ...['PrtScr', 'Menu'],
+              if (!isMac) ...['PrtScr', 'ScrollLock', 'Menu'],
               for (final letter in ['C', 'V', 'S'])
                 '${isMac ? 'Cmd' : 'Ctrl'}+$letter',
             ],
