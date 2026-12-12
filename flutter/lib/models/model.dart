@@ -202,6 +202,9 @@ class FfiModel with ChangeNotifier {
 
   final codecCapabilitiesGeneration = ValueNotifier<int>(0);
   final sharedViewers = SharedViewersModel();
+  // The mobile remote page opens the keyboard when the host reports that a text field it
+  // has just clicked has the focus.
+  void Function(bool editable)? onRemoteTextInputFocus;
 
   @override
   void dispose() {
@@ -555,6 +558,8 @@ class FfiModel with ChangeNotifier {
       parent.target?.displayRenderStates.apply(event);
     } else if (event is SharedViewersSessionEvent) {
       parent.target?.ffiModel.sharedViewers.apply(event);
+    } else if (event is TextInputFocusSessionEvent) {
+      parent.target?.ffiModel.onRemoteTextInputFocus?.call(event.editable);
     } else if (event is ClipboardSessionEvent) {
       if (isIOS) {
         unawaited(ForegroundClipboardSync.instance.applyRemoteText(event.content));
@@ -4441,6 +4446,7 @@ class CursorModel with ChangeNotifier {
     Rect? globalRect,
     bool keyboardIsVisible,
   ) {
+    final previousTop = _keyHelpToolsGlobalRect?.top;
     _keyHelpToolsInputRect = inputRect;
     _keyHelpToolsGlobalRect = globalRect;
     if (inputRect == null) {
@@ -4458,6 +4464,19 @@ class CursorModel with ChangeNotifier {
         parent.target?.canvasModel.isMobileCanvasChanged = false;
       } else {
         parent.target?.canvasModel.restoreMobileOffsetAfterSoftKeyboard();
+      }
+    } else if (isMobile &&
+        keyboardIsVisible &&
+        globalRect != null &&
+        globalRect.top != previousTop) {
+      // The first focus used where the bar was when the keyboard began to slide in; with
+      // the bar still at the bottom of the screen, the canvas ended at the top of the
+      // keyboard and the bar covered its lowest rows, a text field at the bottom of the
+      // remote screen among them. Focus again once the bar has moved (the timer waits for
+      // the last move), unless the user has panned or zoomed since the keyboard opened.
+      final canvasModel = parent.target?.canvasModel;
+      if (canvasModel != null && !canvasModel.isMobileCanvasChanged) {
+        canvasModel.mobileFocusCanvasCursor();
       }
     }
     _lastKeyboardIsVisible = keyboardIsVisible;

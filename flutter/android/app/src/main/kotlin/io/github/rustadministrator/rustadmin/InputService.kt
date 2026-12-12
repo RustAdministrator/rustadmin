@@ -514,6 +514,20 @@ class InputService : AccessibilityService() {
         }
     }
 
+    /** "1" when an editable field has the input focus, "0" otherwise. */
+    fun textInputFocusState(): String {
+        val node = try {
+            findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        } catch (e: Exception) {
+            null
+        } ?: return "0"
+        try {
+            return if (node.isEditable) "1" else "0"
+        } finally {
+            if (Build.VERSION.SDK_INT < 33) node.recycle()
+        }
+    }
+
     private fun supportsAction(node: AccessibilityNodeInfo, action: Int): Boolean =
         node.actionList.any { it.id == action }
 
