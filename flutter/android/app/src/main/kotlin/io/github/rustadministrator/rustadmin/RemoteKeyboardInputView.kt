@@ -238,7 +238,7 @@ internal class AndroidPhysicalKeyRouter {
     ): List<RemoteKeyboardEvent>? {
         val usage = AndroidKeyToUsbHid.map(
             keyCode, if (origin == AndroidKeyboardOrigin.HARDWARE) scanCode else 0,
-        ) ?: return null
+        ) ?: return unmappedCharacter(action, repeatCount, origin, unicodeCodePoint)
         val candidate = AndroidKeyboardProvenance.textCandidate(unicodeCodePoint)
         val accent = AndroidKeyboardProvenance.deadKeyAccent(unicodeCodePoint)
         val lockModes = AndroidMetaStateToUsbHid.bridgeLockModes(metaState)
@@ -273,6 +273,35 @@ internal class AndroidPhysicalKeyRouter {
                 listOf(RemoteKeyboardEvent.PhysicalPressBatch(
                     usage, repeatCount, lockModes, modifiers, origin, candidate, accent,
                 ))
+            } else {
+                listOf(RemoteKeyboardEvent.Rejected(AndroidInputRejection.PRESS_COUNT))
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * A key without a USB HID identity that still produces a printable character goes as
+     * committed text. Gboard sends '@', '#', '+' and '*' this way to a field that takes no
+     * text (TYPE_NULL): KEYCODE_AT, KEYCODE_POUND, KEYCODE_PLUS, KEYCODE_STAR. Without this the
+     * key was dropped. Its release is consumed; a key without a character returns null, so the
+     * caller goes on as before.
+     */
+    private fun unmappedCharacter(
+        action: Int,
+        repeatCount: Int,
+        origin: AndroidKeyboardOrigin,
+        unicodeCodePoint: Int,
+    ): List<RemoteKeyboardEvent>? {
+        val text = AndroidKeyboardProvenance.textCandidate(unicodeCodePoint) ?: return null
+        fun commit(value: String): RemoteKeyboardEvent =
+            AndroidCommittedTextBounds.validate(value)?.let { RemoteKeyboardEvent.Rejected(it) }
+                ?: RemoteKeyboardEvent.CommittedText(value, origin)
+        return when (action) {
+            KeyEvent.ACTION_DOWN -> listOf(commit(text))
+            KeyEvent.ACTION_UP -> emptyList()
+            KeyEvent.ACTION_MULTIPLE -> if (repeatCount in 1..MAX_SYNTHETIC_REPEAT_COUNT) {
+                listOf(commit(text.repeat(repeatCount)))
             } else {
                 listOf(RemoteKeyboardEvent.Rejected(AndroidInputRejection.PRESS_COUNT))
             }
