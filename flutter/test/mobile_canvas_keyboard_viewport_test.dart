@@ -102,6 +102,44 @@ void main() {
     }
   }
 
+  testWidgets('the view follows the key bar once the keyboard has settled', (
+    tester,
+  ) async {
+    final canvas = ffi.canvasModel;
+    await canvas.updateViewStyle();
+    // The model reads the window directly; the insets of a test view do not reach it, so
+    // the keyboard is only the bar here, which stands on it.
+    final full = canvas.size.height;
+    Rect bar(double top) => Rect.fromLTWH(0, top, canvas.size.width, 60);
+
+    // The keyboard begins to slide in: the bar is first measured near the bottom.
+    final low = bar(full - 60);
+    ffi.cursorModel.keyHelpToolsVisibilityChanged(low, low, true);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(canvas.size.height, low.top);
+
+    // It settles above the keyboard: the visible area ends at the bar's new top, so the
+    // bar covers none of the remote screen shown above it.
+    final settled = bar(full - 300);
+    ffi.cursorModel.keyHelpToolsVisibilityChanged(settled, settled, true);
+    await tester.pump(const Duration(milliseconds: 50));
+    // Moves during the slide wait for the last one.
+    expect(canvas.size.height, low.top);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(canvas.size.height, settled.top);
+
+    // After the user has panned or zoomed, the view stays where the user put it.
+    canvas.isMobileCanvasChanged = true;
+    final taller = bar(full - 340);
+    ffi.cursorModel.keyHelpToolsVisibilityChanged(taller, taller, true);
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(canvas.size.height, settled.top);
+
+    ffi.cursorModel.keyHelpToolsVisibilityChanged(null, null, false);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(canvas.size.height, full);
+  });
+
   testWidgets(
     'default reconnect fit and minimum zoom ignore the key-help bar',
     (tester) async {

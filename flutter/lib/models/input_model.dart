@@ -191,6 +191,9 @@ class InputModel {
   // trackpad
   var _trackpadLastDelta = Offset.zero;
   var _stopFling = true;
+  // The last touch or click on the remote screen: a report that the host's focus is in a
+  // text field opens the keyboard only shortly after one.
+  DateTime? lastRemotePointerDown;
   var _fling = false;
   Timer? _flingTimer;
   final _flingBaseDelay = 30;
@@ -1265,6 +1268,7 @@ class InputModel {
 
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
+    lastRemotePointerDown = DateTime.now();
     _stopFling = true;
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];

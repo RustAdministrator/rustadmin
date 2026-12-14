@@ -2547,6 +2547,9 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     /// Notify Flutter that local or remote decoder capabilities changed.
     fn update_codec_capabilities(&self) {}
     fn update_shared_viewers(&self, _round: u32, _roster: SharedViewers) {}
+    /// The host reports whether its keyboard focus is in a text field (a session that asked
+    /// for it: a phone viewer that opens its keyboard then).
+    fn text_input_focus(&self, _editable: bool) {}
     fn close_success(&self);
     fn update_quality_status(&self, qs: QualityStatus);
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str);

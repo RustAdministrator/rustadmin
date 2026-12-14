@@ -2336,6 +2336,14 @@ impl InvokeUiSession for FlutterHandler {
         }
     }
 
+    fn text_input_focus(&self, editable: bool) {
+        self.push_event(
+            "text_input_focus",
+            &[("editable", if editable { "true" } else { "false" })],
+            &[],
+        );
+    }
+
     // unused in flutter
     fn close_success(&self) {}
 

@@ -2348,6 +2348,13 @@ class _CompactDisplaySettingsState extends State<_CompactDisplaySettings> {
             ),
           ),
           MobileRemoteRadioSection(
+            id: 'remote-text-field-keyboard',
+            value: '',
+            items: const [],
+            heading: Text(translate('Keyboard')),
+            content: const _ShowKeyboardForTextFieldSwitch(),
+          ),
+          MobileRemoteRadioSection(
             id: 'default-image-quality',
             value: imageQuality,
             heading: Text(translate('Default Image Quality')),
@@ -2390,6 +2397,45 @@ class _CompactDisplaySettingsState extends State<_CompactDisplaySettings> {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The app's option to open the keyboard when the user selects a text field on the remote
+/// device. Off by default; read when a session starts, and when the host reports the focus.
+class _ShowKeyboardForTextFieldSwitch extends StatefulWidget {
+  const _ShowKeyboardForTextFieldSwitch();
+
+  @override
+  State<_ShowKeyboardForTextFieldSwitch> createState() =>
+      _ShowKeyboardForTextFieldSwitchState();
+}
+
+class _ShowKeyboardForTextFieldSwitchState
+    extends State<_ShowKeyboardForTextFieldSwitch> {
+  late bool _value =
+      bind.mainGetLocalOption(key: kOptionShowKeyboardForTextField) == 'Y';
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile.adaptive(
+      key: const Key('mobile-setting-show-keyboard-for-text-field'),
+      contentPadding: EdgeInsets.zero,
+      visualDensity: VisualDensity.compact,
+      title: Text(translate('Open keyboard for a remote text field')),
+      subtitle: Text(translate('show-keyboard-for-text-field-tip')),
+      value: _value,
+      onChanged: isOptionFixed(kOptionShowKeyboardForTextField)
+          ? null
+          : (value) {
+              setState(() => _value = value);
+              unawaited(
+                bind.mainSetLocalOption(
+                  key: kOptionShowKeyboardForTextField,
+                  value: value ? 'Y' : '',
+                ),
+              );
+            },
     );
   }
 }

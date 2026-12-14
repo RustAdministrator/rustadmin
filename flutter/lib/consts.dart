@@ -262,6 +262,9 @@ const String kOptionMobileRemoteToolbarPlacement =
     "mobile-remote-toolbar-placement";
 const String kOptionMobileRemoteToolbarHideWithKeyboard =
     "mobile-remote-toolbar-hide-with-keyboard";
+// "Y": a phone or tablet opens its keyboard when the user selects a text field on the
+// remote device. Off by default. A local option, also read by the native side at login.
+const String kOptionShowKeyboardForTextField = "show-keyboard-for-text-field";
 const String kOptionMobileCursorInertiaDurationMs =
     "mobile-cursor-inertia-duration-ms";
 const String kOptionMobilePhysicalKeyInput = "mobile-physical-key-input";

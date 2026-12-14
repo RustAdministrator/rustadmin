@@ -112,6 +112,9 @@ class MainService : Service() {
             "is_start" -> {
                 isStart.toString()
             }
+            // For a viewer that opens its keyboard for a text field: "1" an editable field has
+            // the input focus, "0" not, "" when the accessibility service is not running.
+            "text_input_focus" -> InputService.ctx?.textInputFocusState() ?: ""
             else -> ""
         }
     }

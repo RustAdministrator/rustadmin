@@ -170,6 +170,13 @@ final class FollowCurrentDisplaySessionEvent extends SessionEvent {
   final int? displayIndex;
 }
 
+/// Whether the host's keyboard focus is in a text field, for a session that asked for it
+/// (the app option to open the keyboard then). Sent on a change and after each click.
+final class TextInputFocusSessionEvent extends SessionEvent {
+  const TextInputFocusSessionEvent(this.editable);
+  final bool editable;
+}
+
 final class SessionDisplayValue {
   const SessionDisplayValue({
     this.name,
@@ -1018,6 +1025,7 @@ const typedSessionEventNames = <String>{
   'toast',
   'set_multiple_windows_session',
   'shared_viewers',
+  'text_input_focus',
   'add_connection',
   'update_voice_call_state',
   'on_client_remove',
@@ -1436,6 +1444,11 @@ SessionEvent? decodeTypedSessionEvent(Map<String, dynamic> event) {
           : TextureRenderSessionEvent(value == 'Y');
     case 'update_codec_capabilities':
       return const SessionSignalEvent(SessionSignal.codecCapabilitiesChanged);
+    case 'text_input_focus':
+      final editable = _decodeBool(event['editable']);
+      return editable == null
+          ? const InvalidSessionEvent('text_input_focus', 'invalid editable')
+          : TextInputFocusSessionEvent(editable);
     case 'follow_current_display':
       if (!event.containsKey('display_idx')) {
         return const FollowCurrentDisplaySessionEvent(null);

@@ -4069,6 +4069,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::SharedViewers(roster)) => {
                         self.handler.ui_handler.update_shared_viewers(self.connection_round, roster);
                     }
+                    Some(misc::Union::TextInputFocus(focus)) => {
+                        self.handler.ui_handler.text_input_focus(focus.editable);
+                    }
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);
                     }
