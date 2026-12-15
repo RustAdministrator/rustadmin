@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 
 MainWindowSessionBridge _bridge() => MainWindowSessionBridge(
   openRemoteSession: (_) async => true,
+  openFileTransfer: (_) async {},
   activateTab: (_) async => true,
   activateRemoteSession: (_, {required focusOnOpen}) async => true,
   getCachedRemoteSession:

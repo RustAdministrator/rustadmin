@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/session_tab.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
@@ -16,6 +17,7 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
+import 'package:uuid/uuid.dart';
 import 'package:window_manager/window_manager.dart';
 // import 'package:flutter/services.dart';
 
@@ -29,6 +31,46 @@ class DesktopTabPage extends StatefulWidget {
 
   @override
   State<DesktopTabPage> createState() => _DesktopTabPageState();
+
+  static void openFileTransferTab(
+    DesktopTabController tabController,
+    FileTransferLaunch launch, {
+    required void Function(String key) onClose,
+  }) {
+    // Publish the tab before awaiting window operations. A second request
+    // for this peer must select the same transfer, even during login.
+    final existing = tabController.state.value.tabs.firstWhereOrNull((tab) =>
+        tab.sessionKey?.kind == SessionTabKind.fileTransfer &&
+        tab.sessionKey!.peerId == launch.peerId);
+    if (existing != null) {
+      tabController.jumpToByKey(existing.key);
+    } else {
+      final key = SessionTabKey(
+        kind: SessionTabKind.fileTransfer,
+        peerId: launch.peerId,
+        sessionId: const Uuid().v4(),
+      );
+      tabController.add(TabInfo(
+        key: key.value,
+        sessionKey: key,
+        label: DesktopTab.tablabelGetter(launch.peerId).value,
+        translateLabel: false,
+        selectedIcon: Icons.file_copy_sharp,
+        unselectedIcon: Icons.file_copy_outlined,
+        onTabCloseButton: () => onClose(key.value),
+        page: FileManagerPage(
+          key: ValueKey(key.value),
+          sessionTabKey: key,
+          id: launch.peerId,
+          password: launch.password,
+          isSharedPassword: launch.isSharedPassword,
+          connToken: launch.connToken,
+          forceRelay: launch.forceRelay,
+          tabController: tabController,
+        ),
+      ));
+    }
+  }
 
   static void onAddSetting(
       {SettingsTabKey initialPage = SettingsTabKey.general}) {
@@ -76,11 +118,12 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     super.initState();
     _sessionBridge = MainWindowSessionBridge(
       openRemoteSession: _openRemoteSession,
+      openFileTransfer: _openFileTransfer,
       activateTab: _activateTab,
       activateRemoteSession: _activateRemoteSession,
       getCachedRemoteSession: _getCachedRemoteSession,
       getRemoteWindowCoords: _getRemoteWindowCoords,
-      hasRemoteSessions: () => _remoteTabs.isNotEmpty,
+      hasRemoteSessions: () => _sessionTabs.isNotEmpty,
       moveRemoteSessionFromDetachedWindow:
           _moveRemoteSessionFromDetachedWindow,
       closeRemoteSessions: _closeRemoteSessions,
@@ -89,7 +132,10 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     // HardwareKeyboard.instance.addHandler(_handleKeyEvent);
   }
 
-  Iterable<TabInfo> get _remoteTabs => tabController.state.value.tabs
+  Iterable<TabInfo> get _sessionTabs =>
+      tabController.state.value.tabs.where((tab) => tab.sessionKey != null);
+
+  Iterable<TabInfo> get _remoteTabs => _sessionTabs
       .where((tab) => tab.sessionKey?.kind == SessionTabKind.remoteDesktop);
 
   void _onSelected(String key) {
@@ -105,7 +151,8 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
 
     final page = tabController.widget(key);
     if (page is RemotePage) {
-      bind.setCurSessionId(sessionId: page.ffi.sessionId);
+      // A transfer may close before the preceding remote page's first frame.
+      bind.setCurSessionId(sessionId: page.sessionId ?? page.ffi.sessionId);
       UnreadChatCountState.find(page.id).value = 0;
       page.reconnectIfStaleOnActivation();
       page.activateKeyboardInput();
@@ -164,6 +211,18 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
       debugPrint('Failed to refresh main-window fullscreen state: $e');
       stateGlobal.refreshTabBarVisibility();
     }
+  }
+
+  Future<void> _openFileTransfer(FileTransferLaunch launch) async {
+    if (!mounted) return;
+    DesktopTabPage.openFileTransferTab(tabController, launch,
+        onClose: _closeSessionTab);
+    // The transfer page has no remote toolbar for leaving fullscreen.
+    if (stateGlobal.fullscreen.isTrue && stateGlobal.showTabBar.isFalse) {
+      await _windowHost.setFullscreen(false);
+    }
+    logUiEvent('file transfer: selected main window tab');
+    await windowOnTop(null);
   }
 
   Future<bool> _openRemoteSession(RemoteSessionLaunch launch) async {
@@ -324,7 +383,7 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     required bool confirm,
     required bool detachedSessionsActive,
   }) async {
-    final keys = _remoteTabs.map((tab) => tab.key).toList(growable: false);
+    final keys = _sessionTabs.map((tab) => tab.key).toList(growable: false);
     if (confirm &&
         (keys.isNotEmpty || detachedSessionsActive) &&
         !await closeConfirmDialog()) {
@@ -444,7 +503,7 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     final tab = tabController.state.value.tabs
         .firstWhereOrNull((tab) => tab.key == key);
     final peerId = tab?.sessionKey?.peerId;
-    if (peerId == null) {
+    if (peerId == null || tab?.sessionKey?.kind != SessionTabKind.remoteDesktop) {
       return Row(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [icon, label],

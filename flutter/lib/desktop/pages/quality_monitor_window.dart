@@ -241,7 +241,7 @@ class DesktopQualityMonitorWindowController {
         'sourceWindowId': sourceWindowId,
         ..._snapshot(),
       };
-      final controller = await DesktopMultiWindow.createWindow(
+      final controller = await rustDeskWinManager.createQualityMonitorWindow(
         jsonEncode(params),
       );
       if (_disposed) {

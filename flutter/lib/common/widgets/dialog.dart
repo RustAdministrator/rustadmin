@@ -30,7 +30,7 @@ void clientClose(SessionID sessionId, FFI ffi) async {
     if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
       return;
     }
-    closeConnection();
+    ffi.dialogManager.closeSession();
   } else {
     msgBox(sessionId, 'info', 'Close', 'Are you sure to close the connection?',
         '', ffi.dialogManager);
@@ -891,7 +891,7 @@ void wrongPasswordDialog(SessionID sessionId,
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     submit() {
@@ -992,7 +992,7 @@ _connectDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     submit() {
@@ -1027,7 +1027,7 @@ _connectDialog(
       );
       close();
       dialogManager.showLoading(translate('Logging in...'),
-          onCancel: closeConnection,
+          onCancel: dialogManager.closeSession,
           mobilePresentation: useMobileModalDesign);
     }
 
@@ -1430,7 +1430,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     onCancel() {
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     return CustomAlertDialog(
@@ -2478,14 +2478,14 @@ void enter2FaDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     submit() {
       gFFI.send2FA(sessionId, controller.text.trim(), trustThisDevice.value);
       close();
       dialogManager.showLoading(translate('Logging in...'),
-          onCancel: closeConnection,
+          onCancel: dialogManager.closeSession,
           mobilePresentation: useMobileModalDesign);
     }
 

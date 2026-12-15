@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:extended_text/extended_text.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
+import 'package:flutter_hbb/desktop/session_tab.dart';
 import 'package:flutter_hbb/desktop/widgets/dragable_divider.dart';
 import 'package:percent_indicator/percent_indicator.dart';
 import 'package:desktop_drop/desktop_drop.dart';
@@ -58,6 +59,7 @@ class FileManagerPage extends StatefulWidget {
       required this.password,
       required this.isSharedPassword,
       this.tabController,
+      this.sessionTabKey,
       this.connToken,
       this.forceRelay})
       : super(key: key);
@@ -67,6 +69,7 @@ class FileManagerPage extends StatefulWidget {
   final bool? forceRelay;
   final String? connToken;
   final DesktopTabController? tabController;
+  final SessionTabKey? sessionTabKey;
   final SimpleWrapper<State<FileManagerPage>?> _lastState = SimpleWrapper(null);
 
   FFI get ffi => (_lastState.value! as _FileManagerPageState)._ffi;
@@ -88,6 +91,7 @@ class _FileManagerPageState extends State<FileManagerPage>
   final _uniqueKey = UniqueKey();
 
   late FFI _ffi;
+  String get _registrationKey => widget.sessionTabKey?.value ?? 'ft_${widget.id}';
 
   FileModel get model => _ffi.fileModel;
   JobController get jobController => model.jobController;
@@ -95,38 +99,54 @@ class _FileManagerPageState extends State<FileManagerPage>
   @override
   void initState() {
     super.initState();
-    _ffi = FFI(null);
-    _ffi.start(widget.id,
+    final tabKey = widget.sessionTabKey;
+    _ffi = FFI(tabKey == null ? null : SessionID(tabKey.sessionId));
+    _ffi.dialogManager.sessionTabKey = tabKey?.value ?? widget.id;
+    _ffi.dialogManager.setOverlayState(_overlayKeyState);
+    final start = _ffi.start(widget.id,
         isFileTransfer: true,
         password: widget.password,
         isSharedPassword: widget.isSharedPassword,
         connToken: widget.connToken,
         forceRelay: widget.forceRelay);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      if (!mounted) return;
+      _ffi.dialogManager.showLoading(translate('Connecting...'),
+          onCancel: _ffi.dialogManager.closeSession);
     });
-    Get.put<FFI>(_ffi, tag: 'ft_${widget.id}');
+    unawaited(start.catchError((Object error) {
+      if (!mounted) return;
+      logUiEvent('file transfer: session start failed (${error.runtimeType})',
+          level: 'error');
+      _ffi.dialogManager.closeSession();
+      showToast(translate('Failed to connect'));
+    }));
+    Get.put<FFI>(_ffi, tag: _registrationKey);
     WakelockManager.enable(_uniqueKey);
     if (isWeb) {
       _ffi.ffiModel.updateEventListener(_ffi.sessionId, widget.id);
     }
     debugPrint("File manager page init success with id ${widget.id}");
-    _ffi.dialogManager.setOverlayState(_overlayKeyState);
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      widget.tabController?.onSelected?.call(widget.id);
+      if (!mounted) return;
+      final controller = widget.tabController;
+      if (controller != null && controller.state.value.tabs.isNotEmpty &&
+          identical(controller.state.value.selectedTabInfo.page, widget)) {
+        controller.onSelected?.call(tabKey?.value ?? widget.id);
+      }
     });
     WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
+    final registrationKey = _registrationKey;
     model.close().whenComplete(() {
       _ffi.close();
       _ffi.dialogManager.dismissAll();
       WakelockManager.disable(_uniqueKey);
-      Get.delete<FFI>(tag: 'ft_${widget.id}');
+      Get.delete<FFI>(tag: registrationKey);
     });
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

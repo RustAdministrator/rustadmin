@@ -375,6 +375,7 @@ class FfiModel with ChangeNotifier {
     cachedPeerData.streamType = streamType;
     _secure = secure;
     _direct = direct;
+    if (parent.target?.connType == ConnType.fileTransfer) return;
     try {
       var connectionType = ConnectionTypeState.find(peerId);
       connectionType.setSecure(secure);
@@ -576,7 +577,9 @@ class FfiModel with ChangeNotifier {
     } else if (event is VoiceCallClosedSessionEvent) {
       parent.target?.chatModel.onVoiceCallClosed(event.reason);
     } else if (event is FingerprintSessionEvent) {
-      FingerprintState.find(peerId).value = event.fingerprint;
+      if (parent.target?.connType != ConnType.fileTransfer) {
+        FingerprintState.find(peerId).value = event.fingerprint;
+      }
     } else if (event is RecordStatusSessionEvent) {
       if (desktopType == DesktopType.remote ||
           desktopType == DesktopType.viewCamera ||
@@ -1174,7 +1177,7 @@ class FfiModel with ChangeNotifier {
               title: null,
               content: msgboxContent(type, title, text),
               actions: [
-                dialogButton('Disconnect', onPressed: closeConnection),
+                dialogButton('Disconnect', onPressed: dialogManager.closeSession),
               ],
             ),
           ),
@@ -1198,7 +1201,7 @@ class FfiModel with ChangeNotifier {
             approved: false,
           );
         }
-        closeConnection();
+        dialogManager.closeSession();
       }();
     }
 
@@ -1315,7 +1318,7 @@ class FfiModel with ChangeNotifier {
           () async {
             await bind.sessionConfirmDirectTrust(
                 sessionId: sessionId, approved: false);
-            closeConnection();
+            dialogManager.closeSession();
             close();
           }();
         }
@@ -1456,7 +1459,7 @@ class FfiModel with ChangeNotifier {
               passphrase: '',
               approved: false,
             );
-            closeConnection();
+            dialogManager.closeSession();
             close();
           }();
         }
@@ -1577,7 +1580,7 @@ class FfiModel with ChangeNotifier {
       tag: '$sessionId-peer-identity-changed',
       (setState, close, context) {
         void onClose() {
-          closeConnection();
+          dialogManager.closeSession();
           close();
         }
 
@@ -1689,7 +1692,7 @@ class FfiModel with ChangeNotifier {
     if (showNoteEdit) {
       await showConnEndAuditDialogCloseCanceled(
           ffi: parent.target!, type: type, title: title, text: text);
-      closeConnection();
+      dialogManager.closeSession();
     } else {
       VoidCallback? onSubmit;
       if (noteAllowed && hasRetry) {
@@ -1698,7 +1701,7 @@ class FfiModel with ChangeNotifier {
           reconnectController.stop();
           await showConnEndAuditDialogCloseCanceled(
               ffi: ffi, type: type, title: title, text: text);
-          closeConnection();
+          dialogManager.closeSession();
         };
       }
       msgBox(sessionId, type, title, text, link, dialogManager,
@@ -1731,7 +1734,7 @@ class FfiModel with ChangeNotifier {
       translate('Connecting...'),
       onCancel: () {
         reconnectController.stop();
-        closeConnection();
+        ffi.dialogManager.closeSession();
       },
       mobilePresentation: useMobileModalDesign,
     );
@@ -1757,13 +1760,13 @@ class FfiModel with ChangeNotifier {
           ffi: parent.target!, type: type, title: title, text: text2)) {
         return;
       }
-      closeConnection();
+      dialogManager.closeSession();
       return;
     }
 
     dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {
       onClose() {
-        closeConnection();
+        dialogManager.closeSession();
         close();
       }
 
@@ -1797,7 +1800,7 @@ class FfiModel with ChangeNotifier {
   void showConnectedWaitingForImage(OverlayDialogManager dialogManager,
       SessionID sessionId, String type, String title, String text) {
     onClose() {
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     if (waitForFirstImage.isFalse) return;
@@ -2007,13 +2010,15 @@ class FfiModel with ChangeNotifier {
       _pi.currentDisplay = currentDisplay;
     }
 
-    try {
-      CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
-    } catch (e) {
-      //
+    final connType = parent.target?.connType;
+    if (connType != ConnType.fileTransfer) {
+      try {
+        CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+      } catch (e) {
+        //
+      }
     }
 
-    final connType = parent.target?.connType;
     if (isPeerAndroid) {
       _touchMode = true;
     } else {
@@ -2100,9 +2105,11 @@ class FfiModel with ChangeNotifier {
     }
 
     _pi.isSet.value = true;
-    stateGlobal.resetLastResolutionGroupValues(peerId);
+    if (connType != ConnType.fileTransfer) {
+      stateGlobal.resetLastResolutionGroupValues(peerId);
+    }
 
-    if (isDesktop || isWebDesktop) {
+    if ((isDesktop || isWebDesktop) && connType != ConnType.fileTransfer) {
       // checkDesktopKeyboardMode may change the keyboard mode if the current
       // mode is not supported. Re-sync InputModel.keyboardMode afterwards.
       // Note: updateKeyboardMode() is a no-op on mobile (early-returns).

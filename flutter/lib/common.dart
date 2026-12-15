@@ -1055,6 +1055,15 @@ class OverlayKeyState {
 }
 
 class OverlayDialogManager {
+  // Login and error callbacks may finish after the user switched tabs.
+  String? sessionTabKey;
+
+  void closeSession() => closeConnection(id: sessionTabKey);
+
+  // The interceptor registry is global, while dialog tags are local to a page.
+  String _interceptorName(String tag) =>
+      sessionTabKey == null ? tag : '$sessionTabKey:$tag';
+
   final Map<String, Dialog> _dialogs = {};
   var _overlayKeyState = OverlayKeyState();
   int _tagCount = 0;
@@ -1083,7 +1092,7 @@ class OverlayDialogManager {
   void dismissAll() {
     _dialogs.forEach((key, value) {
       value.complete(null);
-      BackButtonInterceptor.removeByName(key);
+      BackButtonInterceptor.removeByName(_interceptorName(key));
     });
     _dialogs.clear();
   }
@@ -1091,7 +1100,7 @@ class OverlayDialogManager {
   void dismissByTag(String tag) {
     _dialogs[tag]?.complete(null);
     _dialogs.remove(tag);
-    BackButtonInterceptor.removeByName(tag);
+    BackButtonInterceptor.removeByName(_interceptorName(tag));
   }
 
   bool hasDialog(String tag) {
@@ -1131,7 +1140,7 @@ class OverlayDialogManager {
       } catch (e) {
         debugPrint("Dialog complete catch error: $e");
       }
-      BackButtonInterceptor.removeByName(dialogTag);
+      BackButtonInterceptor.removeByName(_interceptorName(dialogTag));
     }
 
     dialog.entry = OverlayEntry(builder: (context) {
@@ -1160,7 +1169,7 @@ class OverlayDialogManager {
         close(backResult);
       }
       return true;
-    }, name: dialogTag);
+    }, name: _interceptorName(dialogTag));
     return dialog.completer.future;
   }
 
@@ -1612,7 +1621,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     } else {
       // https://github.com/rustdesk/rustdesk/blob/5e9a31340b899822090a3731769ae79c6bf5f3e5/src/ui/common.tis#L263
       if (!type.contains("custom") && desktopType != DesktopType.portForward) {
-        closeConnection();
+        dialogManager.closeSession();
       }
     }
   }
@@ -3324,6 +3333,7 @@ connect(BuildContext context, String id,
         password: password,
         isSharedPassword: isSharedPassword,
         forceRelay: forceRelay,
+        connToken: connToken,
         focusOnOpen: resolvedFocus,
       );
     } else {

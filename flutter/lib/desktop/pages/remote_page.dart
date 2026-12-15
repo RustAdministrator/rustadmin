@@ -353,6 +353,7 @@ class _RemotePageState extends State<RemotePage>
     _reportDisplayRefreshRate();
     _awaitingWindowActivation = !widget.focusOnOpen;
     _ffi = FFI(widget.sessionId);
+    _ffi.dialogManager.sessionTabKey = widget.sessionTabKey?.value;
     _videoVisibilityOwner = 'remote-page:${Uuid().v4()}';
     _videoVisibilityReporter = VideoVisibilityReporter(
       (visible) => bind.sessionUpdateVideoVisibility(
@@ -441,8 +442,8 @@ class _RemotePageState extends State<RemotePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       if (widget.pendingCachedPeerData == null) {
-        _ffi.dialogManager
-            .showLoading(translate('Connecting...'), onCancel: closeConnection);
+        _ffi.dialogManager.showLoading(translate('Connecting...'),
+            onCancel: _ffi.dialogManager.closeSession);
       }
     });
     WakelockManager.enable(_uniqueKey);
@@ -486,6 +487,7 @@ class _RemotePageState extends State<RemotePage>
     _blockableOverlayState.applyFfi(_ffi);
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _disposed || !_isActiveTab) return;
       widget.tabController?.onSelected?.call(_tabControllerKey);
     });
 

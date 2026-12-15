@@ -848,6 +848,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
           isTcpTunneling: call.arguments['isTcpTunneling'],
           isRDP: call.arguments['isRDP'],
           password: call.arguments['password'],
+          isSharedPassword: call.arguments['isSharedPassword'],
           forceRelay: call.arguments['forceRelay'],
           connToken: call.arguments['connToken'],
           focusOnOpen: call.arguments['focus_on_open'] as bool?,
