@@ -22,6 +22,8 @@ import '../../models/platform_model.dart';
 import '../../utils/image.dart';
 import '../widgets/custom_image_quality_widget.dart';
 import '../widgets/custom_scale_widget.dart';
+import '../widgets/mobile_modal.dart';
+import '../widgets/remote_session_controls.dart';
 
 final initText = '1' * 1024;
 
@@ -93,7 +95,11 @@ class _ViewCameraPageState extends State<ViewCameraPage>
       if (!mounted) return;
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+          .showLoading(
+            translate('Connecting...'),
+            onCancel: closeConnection,
+            mobilePresentation: true,
+          );
       unawaited(_startConnection());
     });
     WakelockManager.enable(_uniqueKey);
@@ -464,10 +470,47 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   }
 
   void showActions(String id) async {
+    final mobileActionMenus = _getMobileActionMenus();
+    if (useMobileModalDesign) {
+      final epoch = gFFI.screenViewAuthority.epoch;
+      await gFFI.dialogManager.show<void>((_, close, __) {
+        MobileRemoteActionItem actionItem(TTextMenu menu) =>
+            MobileRemoteActionItem(
+              child: menu.getChild(wrapLabel: true),
+              onPressed: menu.onPressed == null
+                  ? null
+                  : () {
+                      close();
+                      if (mounted && gFFI.screenViewAuthority.accepts(epoch)) {
+                        menu.onPressed?.call();
+                      }
+                    },
+            );
+
+        final menus = toolbarControls(context, id, gFFI, closeMenu: close);
+        return MobileMenuSheet(
+          title: Text(translate('More actions')),
+          onClose: close,
+          child: MobileRemoteActionsContent(
+            showTitle: false,
+            sections: [
+              if (mobileActionMenus.isNotEmpty)
+                MobileRemoteActionSection(
+                  id: 'android',
+                  title: Text(translate('Android device actions')),
+                  actions: mobileActionMenus.map(actionItem).toList(),
+                ),
+            ],
+            actions: menus.map(actionItem).toList(),
+          ),
+        );
+      }, clickMaskDismiss: true, backDismiss: true);
+      return;
+    }
+
     final size = MediaQuery.of(context).size;
     final x = 120.0;
     final y = size.height;
-    final mobileActionMenus = _getMobileActionMenus();
     final menus = toolbarControls(context, id, gFFI);
 
     final List<PopupMenuEntry<int>> more = [
@@ -554,6 +597,27 @@ class _ViewCameraPageState extends State<ViewCameraPage>
               onPressVoiceCall),
     ];
 
+    if (useMobileModalDesign) {
+      final epoch = gFFI.screenViewAuthority.epoch;
+      await showMobileRemotePopupMenu(
+        context,
+        [
+          for (final menu in menus)
+            MobileRemoteMenuItem(
+              child: menu.getChild(wrapLabel: true),
+              onPressed: () {
+                if (mounted && gFFI.screenViewAuthority.accepts(epoch)) {
+                  menu.onPressed?.call();
+                }
+              },
+            ),
+        ],
+        title: Text(translate('Chat')),
+        dialogManager: gFFI.dialogManager,
+      );
+      return;
+    }
+
     final menuItems = menus
         .asMap()
         .entries
@@ -592,6 +656,7 @@ class ImagePaint extends StatelessWidget {
 
 void showOptions(
     BuildContext context, String id, OverlayDialogManager dialogManager) async {
+  final epoch = gFFI.screenViewAuthority.epoch;
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -600,42 +665,25 @@ void showOptions(
   }
   if (pi.displays.length > 1 && pi.currentDisplay != kAllDisplayValue) {
     final cur = pi.currentDisplay;
-    final children = <Widget>[];
-    final isDarkTheme = MyTheme.currentThemeMode() == ThemeMode.dark;
-    final numColorSelected = Colors.white;
-    final numColorUnselected = isDarkTheme ? Colors.grey : Colors.black87;
-    // We can't use `Theme.of(context).primaryColor` here, the color is:
-    // - light theme: 0xff2196f3 (Colors.blue)
-    // - dark theme: 0xff212121 (the canvas color?)
-    final numBgSelected =
-        Theme.of(context).colorScheme.primary.withOpacity(0.6);
-    for (var i = 0; i < pi.displays.length; ++i) {
-      children.add(InkWell(
-          onTap: () {
-            if (i == cur) return;
-            openMonitorInTheSameTab(i, gFFI, pi);
-            gFFI.dialogManager.dismissAll();
-          },
-          child: Ink(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                  border: Border.all(color: Theme.of(context).hintColor),
-                  borderRadius: BorderRadius.circular(2.0),
-                  color: i == cur ? numBgSelected : null),
-              child: Center(
-                  child: Text((i + 1).toString(),
-                      style: TextStyle(
-                          color:
-                              i == cur ? numColorSelected : numColorUnselected,
-                          fontWeight: FontWeight.bold))))));
-    }
     displays.add(Padding(
         padding: const EdgeInsets.only(top: 8),
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 8,
-          children: children,
+        child: MobileMenuGroup(
+          children: [
+            for (var i = 0; i < pi.displays.length; i++)
+              MobileMenuRow(
+                title: Text((i + 1).toString()),
+                selected: i == cur,
+                trailing: mobileRemoteChoiceAffordance(
+                  context,
+                  selected: i == cur,
+                ),
+                onTap: () {
+                  if (i == cur) return;
+                  openMonitorInTheSameTab(i, gFFI, pi);
+                  gFFI.dialogManager.dismissAll();
+                },
+              ),
+          ],
         )));
   }
   if (displays.isNotEmpty) {
@@ -656,8 +704,13 @@ void showOptions(
       await toolbarClipboardDirection(gFFI);
   List<TToggleMenu> displayToggles =
       await toolbarDisplayToggle(context, id, gFFI);
+  if (!context.mounted ||
+      (useMobileModalDesign && !gFFI.screenViewAuthority.accepts(epoch))) {
+    return;
+  }
 
   dialogManager.show((setState, close, context) {
+    final mobile = useMobileModalDesign;
     var viewStyle =
         (viewStyleRadios.isNotEmpty ? viewStyleRadios[0].groupValue : '').obs;
     var imageQuality =
@@ -677,11 +730,50 @@ void showOptions(
         .obs;
     var clipboard =
         (clipboardRadios.isNotEmpty ? clipboardRadios[0].groupValue : '').obs;
+    Widget radioWidget(TRadioMenu<String> item, RxString selection) {
+      return Obx(() {
+        final selected = selection.value == item.value;
+        if (mobile) {
+          return MobileMenuRow(
+            title: item.child,
+            enabled: item.onChanged != null,
+            selected: selected,
+            trailing: mobileRemoteChoiceAffordance(
+              context,
+              selected: selected,
+            ),
+            onTap: item.onChanged == null
+                ? null
+                : () {
+                    item.onChanged?.call(item.value);
+                    selection.value = item.value;
+                  },
+          );
+        }
+        return getRadio<String>(
+          item.child,
+          item.value,
+          selection.value,
+          item.onChanged == null
+              ? null
+              : (value) {
+                  if (value == null) return;
+                  item.onChanged?.call(value);
+                  selection.value = value;
+                },
+        );
+      });
+    }
     Widget radioSectionTitle(String label) {
       return Align(
         alignment: Alignment.centerLeft,
         child: Padding(
-          padding: const EdgeInsets.only(left: 16, top: 4, bottom: 4),
+          padding: EdgeInsetsDirectional.fromSTEB(
+            mobile ? mobileMenuInset : 16,
+            4,
+            mobile ? mobileMenuInset : 16,
+            4,
+          ),
           child: Text(translate(label)),
         ),
       );
@@ -690,32 +782,14 @@ void showOptions(
     final radios = [
       if (viewStyleRadios.isNotEmpty) radioSectionTitle('Scale'),
       for (var e in viewStyleRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            viewStyle.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) viewStyle.value = v;
-                  }
-                : null)),
+        radioWidget(e, viewStyle),
       Obx(() => viewStyle.value == kRemoteViewStyleCustom
           ? MobileCustomScaleControls(ffi: gFFI)
           : const SizedBox.shrink()),
       const Divider(color: MyTheme.border),
       if (imageQualityRadios.isNotEmpty) radioSectionTitle('Image Quality'),
       for (var e in imageQualityRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            imageQuality.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) imageQuality.value = v;
-                  }
-                : null)),
+        radioWidget(e, imageQuality),
       Obx(() => imageQuality.value == kRemoteImageQualityCustom
           ? MobileCustomImageQualityControls(
               key: const ValueKey('mobile-camera-custom-image-quality'),
@@ -738,95 +812,44 @@ void showOptions(
                 radios: codecRadios,
                 controlAffinity: ListTileControlAffinity.trailing,
                 contentPadding: null,
+                rowBuilder: mobile
+                    ? (item, selected, onTap) => MobileMenuRow(
+                          title: item.child,
+                          enabled: onTap != null,
+                          selected: selected,
+                          trailing: mobileRemoteChoiceAffordance(
+                            context,
+                            selected: selected,
+                          ),
+                          onTap: onTap,
+                        )
+                    : null,
               ),
-              const Divider(color: MyTheme.border),
+              if (!mobile) const Divider(color: MyTheme.border),
             ],
           );
         },
       ),
-      if (captureBackendRadios.isNotEmpty)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 16, top: 4, bottom: 4),
-            child: Text(translate('Capture')),
-          ),
-        ),
+      if (captureBackendRadios.isNotEmpty) radioSectionTitle('Capture'),
       for (var e in captureBackendRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            captureBackend.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) captureBackend.value = v;
-                  }
-                : null)),
+        radioWidget(e, captureBackend),
       if (captureBackendRadios.isNotEmpty)
         const Divider(color: MyTheme.border),
-      if (qualityMonitorRadios.isNotEmpty)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 16, top: 4, bottom: 4),
-            child: Text(translate('Quality monitor')),
-          ),
-        ),
+      if (qualityMonitorRadios.isNotEmpty) radioSectionTitle('Quality monitor'),
       for (var e in qualityMonitorRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            qualityMonitor.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) qualityMonitor.value = v;
-                  }
-                : null)),
+        radioWidget(e, qualityMonitor),
       if (qualityMonitorDetailsRadios.isNotEmpty)
         const Divider(color: MyTheme.border),
       if (qualityMonitorDetailsRadios.isNotEmpty)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 16, top: 4, bottom: 4),
-            child: Text(translate('Quality monitor details')),
-          ),
-        ),
+        radioSectionTitle('Quality monitor details'),
       for (var e in qualityMonitorDetailsRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            qualityMonitorDetails.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) qualityMonitorDetails.value = v;
-                  }
-                : null)),
+        radioWidget(e, qualityMonitorDetails),
       if (qualityMonitorRadios.isNotEmpty ||
           qualityMonitorDetailsRadios.isNotEmpty)
         const Divider(color: MyTheme.border),
-      if (clipboardRadios.isNotEmpty)
-        Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.only(left: 16, top: 4, bottom: 4),
-            child: Text(translate('Clipboard')),
-          ),
-        ),
+      if (clipboardRadios.isNotEmpty) radioSectionTitle('Clipboard'),
       for (var e in clipboardRadios)
-        Obx(() => getRadio<String>(
-            e.child,
-            e.value,
-            clipboard.value,
-            e.onChanged != null
-                ? (v) {
-                    e.onChanged?.call(v);
-                    if (v != null) clipboard.value = v;
-                  }
-                : null)),
+        radioWidget(e, clipboard),
       if (clipboardRadios.isNotEmpty) const Divider(color: MyTheme.border),
     ];
 
@@ -834,31 +857,70 @@ void showOptions(
     final displayTogglesList = displayToggles
         .asMap()
         .entries
-        .map((e) => Obx(() => CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
-            value: rxToggleValues[e.key].value,
-            onChanged: e.value.onChanged != null
-                ? (v) {
-                    e.value.onChanged?.call(v);
-                    if (v != null) rxToggleValues[e.key].value = v;
-                  }
-                : null,
-            title: e.value.child)))
-        .toList();
-    final toggles = [
-      ...displayTogglesList,
-    ];
+        .map((e) => Obx(() {
+              final value = rxToggleValues[e.key].value;
+              void change(bool? next) {
+                e.value.onChanged?.call(next);
+                if (next != null) rxToggleValues[e.key].value = next;
+              }
 
-    var popupDialogMenus = List<Widget>.empty(growable: true);
-    if (popupDialogMenus.isNotEmpty) {
-      popupDialogMenus.add(const Divider(color: MyTheme.border));
+              final onChanged = e.value.onChanged == null ? null : change;
+              if (mobile) {
+                return mobileRemoteToggleTile(
+                  value: value,
+                  onChanged: onChanged,
+                  title: e.value.child,
+                );
+              }
+              return CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
+                value: value,
+                onChanged: onChanged,
+                title: e.value.child,
+              );
+            }))
+        .toList();
+
+    if (mobile) {
+      final groups = <Widget>[];
+      var rows = <Widget>[];
+      void finishGroup() {
+        if (rows.isEmpty) return;
+        groups.add(Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: MobileMenuGroup(children: rows),
+        ));
+        rows = <Widget>[];
+      }
+
+      for (final row in [...displays, ...radios]) {
+        if (row is Divider) {
+          finishGroup();
+        } else {
+          rows.add(row);
+        }
+      }
+      finishGroup();
+      return MobileMenuSheet(
+        title: Text(translate('Display and session options')),
+        onClose: close,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ...groups,
+            if (displayTogglesList.isNotEmpty)
+              MobileMenuGroup(children: displayTogglesList),
+          ],
+        ),
+      );
     }
 
     return CustomAlertDialog(
       content: Column(
           mainAxisSize: MainAxisSize.min,
-          children: displays + radios + popupDialogMenus + toggles),
+          children: [...displays, ...radios, ...displayTogglesList]),
     );
   }, clickMaskDismiss: true, backDismiss: true).then((value) {
     _disableAndroidSoftKeyboard();

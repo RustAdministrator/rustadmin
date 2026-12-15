@@ -80,7 +80,11 @@ class _FileManagerPageState extends State<FileManagerPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+          .showLoading(
+            translate('Connecting...'),
+            onCancel: closeConnection,
+            mobilePresentation: true,
+          );
       unawaited(_startConnection());
     });
     WakelockManager.enable(_uniqueKey);

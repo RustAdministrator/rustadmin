@@ -31,12 +31,12 @@ class TTextMenu {
       this.trailingIcon,
       this.divider = false});
 
-  Widget getChild() {
+  Widget getChild({bool wrapLabel = false}) {
     if (trailingIcon != null) {
       return Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          child,
+          wrapLabel ? Flexible(child: child) : child,
           trailingIcon!,
         ],
       );
@@ -93,11 +93,13 @@ class DecoderRadioList extends StatefulWidget {
     required this.radios,
     this.controlAffinity = ListTileControlAffinity.platform,
     this.contentPadding = EdgeInsets.zero,
+    this.rowBuilder,
   });
 
   final List<TRadioMenu<String>> radios;
   final ListTileControlAffinity controlAffinity;
   final EdgeInsetsGeometry? contentPadding;
+  final Widget Function(TRadioMenu<String>, bool, VoidCallback?)? rowBuilder;
 
   @override
   State<DecoderRadioList> createState() =>
@@ -118,28 +120,39 @@ class _DecoderRadioListState extends State<DecoderRadioList> {
   @override
   Widget build(BuildContext context) {
     if (widget.radios.isEmpty) return const SizedBox.shrink();
+    final selected = _selected ?? widget.radios.first.groupValue;
+    void select(TRadioMenu<String> item) {
+      item.onChanged?.call(item.value);
+      if (item.enabled && item.onChanged != null) {
+        setState(() => _selected = item.value);
+      }
+    }
+
+    final rowBuilder = widget.rowBuilder;
     return RadioGroup<String>(
-      groupValue: _selected ?? widget.radios.first.groupValue,
+      groupValue: selected,
       onChanged: (value) {
         if (value == null) return;
-        final item = widget.radios.firstWhere((item) => item.value == value);
-        item.onChanged?.call(value);
-        if (item.enabled && item.onChanged != null) {
-          setState(() => _selected = value);
-        }
+        select(widget.radios.firstWhere((item) => item.value == value));
       },
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (final item in widget.radios)
-            RadioListTile<String>(
-              controlAffinity: widget.controlAffinity,
-              contentPadding: widget.contentPadding,
-              visualDensity: VisualDensity.compact,
-              value: item.value,
-              enabled: item.onChanged != null,
-              title: item.child,
-            ),
+            rowBuilder == null
+                ? RadioListTile<String>(
+                    controlAffinity: widget.controlAffinity,
+                    contentPadding: widget.contentPadding,
+                    visualDensity: VisualDensity.compact,
+                    value: item.value,
+                    enabled: item.onChanged != null,
+                    title: item.child,
+                  )
+                : rowBuilder(
+                    item,
+                    item.value == selected,
+                    item.onChanged == null ? null : () => select(item),
+                  ),
         ],
       ),
     );
@@ -178,7 +191,8 @@ handleOsPasswordAction(
   }
 }
 
-List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
+List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi,
+    {VoidCallback? closeMenu}) {
   final ffiModel = ffi.ffiModel;
   final pi = ffiModel.pi;
   final perms = ffiModel.permissions;
@@ -202,14 +216,14 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   if (isDefaultConn && perms['keyboard'] != false) {
     v.add(
       TTextMenu(
-        child: Row(children: [
-          Text(translate(pi.isHeadless ? 'OS Account' : 'OS Password')),
-        ]),
+        child: Text(translate(pi.isHeadless ? 'OS Account' : 'OS Password')),
         trailingIcon: Transform.scale(
           scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
           child: IconButton(
             onPressed: () {
-              if (isMobile && Navigator.canPop(context)) {
+              if (closeMenu != null) {
+                closeMenu();
+              } else if (isMobile && Navigator.canPop(context)) {
                 Navigator.pop(context);
               }
               if (pi.isHeadless) {

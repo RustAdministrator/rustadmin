@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/quality_monitor_settings.dart';
@@ -6,8 +9,54 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/common/widgets/edge_thickness_control.dart';
 import 'package:flutter_hbb/mobile/mobile_modifier_state.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_session_controls.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/models/monitor_labels.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+bool readMobileToggleValue(WidgetTester tester, Finder finder) {
+  final widget = tester.widget<Widget>(finder);
+  if (widget is SwitchListTile) return widget.value;
+  if (widget is CheckboxListTile) return widget.value ?? false;
+  if (widget is MobileMenuRow) {
+    final cupertino = find.descendant(
+      of: finder,
+      matching: find.byType(CupertinoSwitch),
+    );
+    if (cupertino.evaluate().isNotEmpty) {
+      return tester.widget<CupertinoSwitch>(cupertino).value;
+    }
+    final material = find.descendant(
+      of: finder,
+      matching: find.byType(Switch),
+    );
+    if (material.evaluate().isNotEmpty) {
+      return tester.widget<Switch>(material).value;
+    }
+  }
+  throw StateError('Expected a mobile toggle widget');
+}
+
+Finder firstMobileToggleFinder(WidgetTester tester) {
+  final switches = find.byType(SwitchListTile);
+  if (switches.evaluate().isNotEmpty) return switches;
+  final checkboxes = find.byType(CheckboxListTile);
+  if (checkboxes.evaluate().isNotEmpty) return checkboxes;
+  final cupertino = find.byType(CupertinoSwitch);
+  if (cupertino.evaluate().isNotEmpty) {
+    return find.ancestor(
+      of: cupertino.first,
+      matching: find.byType(MobileMenuRow),
+    );
+  }
+  final material = find.byType(Switch);
+  if (material.evaluate().isNotEmpty) {
+    return find.ancestor(
+      of: material.first,
+      matching: find.byType(MobileMenuRow),
+    );
+  }
+  throw StateError('Expected a mobile toggle widget');
+}
 
 void main() {
   testWidgets('keyboard input choices only project the owner-applied value', (tester) async {
@@ -48,12 +97,12 @@ void main() {
     await tester.tap(find.text('Physical keys'));
     await tester.pump();
     expect(physicalRequested, isFalse);
-    expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isTrue);
+    expect(readMobileToggleValue(tester, firstMobileToggleFinder(tester)), isTrue);
     publish(() => applied = kKeyboardInputModeText);
     await tester.pump();
     expect(tester.widget<RadioGroup<String>>(find.byType(RadioGroup<String>)).groupValue,
         kKeyboardInputModeText);
-    expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value, isFalse);
+    expect(readMobileToggleValue(tester, firstMobileToggleFinder(tester)), isFalse);
   });
 
   test('VM physical input defaults on and preserves explicit opt out', () {
@@ -164,6 +213,62 @@ void main() {
     await tester.pumpAndSettle();
     expect(control, findsNothing);
   }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets(
+    'native popup menus use the managed sheet and preserve the page',
+    (tester) async {
+      final manager = OverlayDialogManager()
+        ..setOverlayState(OverlayKeyState());
+      addTearDown(manager.dismissAll);
+      var selected = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: globalKey,
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => unawaited(
+                  showMobileRemotePopupMenu(
+                    context,
+                    [
+                      const MobileRemoteMenuItem(
+                        child: Text('Disabled'),
+                        onPressed: null,
+                      ),
+                      MobileRemoteMenuItem(
+                        child: const Text('Enabled'),
+                        onPressed: () => selected = true,
+                      ),
+                    ],
+                    title: const Text('Toolbar menu'),
+                    dialogManager: manager,
+                  ),
+                ),
+                child: const Text('Open menu'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open menu'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('mobile-menu-sheet')), findsOneWidget);
+      expect(find.text('Toolbar menu'), findsOneWidget);
+      await tester.tap(find.text('Disabled'));
+      await tester.pump();
+      expect(manager.hasOpenDialogs, isTrue);
+      await tester.tap(find.text('Enabled'));
+      await tester.pumpAndSettle();
+      expect(selected, isTrue);
+      expect(manager.hasOpenDialogs, isFalse);
+      expect(find.text('Open menu'), findsOneWidget);
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
 
   testWidgets('toolbar uses theme surface and icon-colored outline', (
     tester,
@@ -1105,17 +1210,11 @@ void main() {
     await tester.pumpWidget(
       controls(label: 'Hide toolbar when keyboard is shown'),
     );
-    expect(
-      tester.widget<CheckboxListTile>(find.byKey(toggle)).value,
-      isTrue,
-    );
+    expect(readMobileToggleValue(tester, find.byKey(toggle)), isTrue);
     await tester.tap(find.text('Hide toolbar when keyboard is shown'));
     await tester.pump();
     expect(changes, [false]);
-    expect(
-      tester.widget<CheckboxListTile>(find.byKey(toggle)).value,
-      isFalse,
-    );
+    expect(readMobileToggleValue(tester, find.byKey(toggle)), isFalse);
 
     await tester.pumpWidget(
       controls(label: 'Hide toolbar when keyboard is shown', enabled: false),
@@ -1520,43 +1619,6 @@ void main() {
     expect(physicalKeyInput, isTrue);
   });
 
-  testWidgets('iOS fullscreen menu fills the viewport and closes', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(390, 844));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    var closed = false;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: MobileRemoteFullscreenMenu(
-          title: 'More actions',
-          onClose: () => closed = true,
-          scrollable: true,
-          child: const SizedBox(
-            key: Key('mobile-remote-fullscreen-menu-body'),
-            height: 480,
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-
-    expect(mobileRemoteMenuIsIos, isTrue);
-    expect(
-      tester.getSize(find.byKey(const Key('mobile-remote-fullscreen-menu'))),
-      const Size(390, 844),
-    );
-    expect(
-      find.byKey(const Key('mobile-remote-fullscreen-menu-close')),
-      findsOneWidget,
-    );
-    await tester.tap(
-      find.byKey(const Key('mobile-remote-fullscreen-menu-close')),
-    );
-    expect(closed, isTrue);
-  }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
-
   testWidgets('iOS options use adaptive switches', (tester) async {
     bool? changed;
 
@@ -1578,13 +1640,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(CupertinoSwitch), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsNothing);
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.text('Show monitor toolbar'));
     await tester.pump();
     expect(changed, isTrue);
     expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      tester.widget<CupertinoSwitch>(find.byType(CupertinoSwitch)).value,
       isTrue,
     );
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));
@@ -1612,13 +1674,13 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(CupertinoSwitch), findsOneWidget);
     expect(find.byType(CheckboxListTile), findsNothing);
-    await tester.tap(find.byType(SwitchListTile));
+    await tester.tap(find.text('Physical key input'));
     await tester.pump();
     expect(changed, isTrue);
     expect(
-      tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+      tester.widget<CupertinoSwitch>(find.byType(CupertinoSwitch)).value,
       isTrue,
     );
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS}));

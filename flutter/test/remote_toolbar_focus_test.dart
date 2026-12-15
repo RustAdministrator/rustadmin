@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -655,12 +656,20 @@ void main() {
     const peerId = 'mobile-shared-viewers-peer';
     final ffi = FFI(null)..id = peerId;
     addTearDown(ffi.inputModel.disposeRelativeMouseMode);
+    var reachedRemoteCanvas = false;
     await tester.pumpWidget(MaterialApp(
       navigatorKey: globalKey,
       home: Scaffold(
-        body: TextButton(
-          onPressed: () => unawaited(showSharedViewersDialog(ffi)),
-          child: const Text('Connected viewers'),
+        body: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => reachedRemoteCanvas = true,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: TextButton(
+              onPressed: () => unawaited(showSharedViewersDialog(ffi)),
+              child: const Text('Connected viewers'),
+            ),
+          ),
         ),
       ),
     ));
@@ -684,6 +693,10 @@ void main() {
     await setRoster(false);
     await tester.tap(find.text('Connected viewers'));
     await tester.pumpAndSettle();
+    final sheet = find.byKey(const Key('mobile-menu-sheet'));
+    expect(sheet, findsOneWidget);
+    await tester.tapAt(const Offset(400, 60));
+    expect(reachedRemoteCanvas, isFalse);
     expect(find.text('Connected viewers (2)'), findsOneWidget);
     expect(find.text('This connection'), findsOneWidget);
     expect(find.text('Laptop'), findsOneWidget);
@@ -692,16 +705,41 @@ void main() {
     await setRoster(true);
     await tester.tap(find.byTooltip('Disconnect Laptop?'));
     await tester.pumpAndSettle();
+    expect(sheet, findsNothing);
+    expect(find.text('Disconnect Laptop?'), findsOneWidget);
     expect(testImpl.sharedViewerCommands, isEmpty);
-    await tester.tap(find.widgetWithText(ElevatedButton, 'Disconnect'));
+
+    await setRoster(false);
+    await tester.tap(find.text('Disconnect'));
+    expect(testImpl.sharedViewerCommands, isEmpty);
+    await BackButtonInterceptor.popRoute();
+    await tester.pumpAndSettle();
+    expect(sheet, findsOneWidget);
+    expect(find.byTooltip('Disconnect Laptop?'), findsNothing);
+
+    await setRoster(true);
+    await tester.tap(find.byTooltip('Disconnect Laptop?'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Disconnect'));
     await tester.pumpAndSettle();
     expect(testImpl.sharedViewerCommands, [17]);
 
     await setRoster(true, showOther: false);
     expect(find.text('Connected viewers (1)'), findsOneWidget);
     expect(find.text('Laptop'), findsNothing);
-    await tester.tap(find.text('Close'));
+    await tester.tap(find.byKey(const Key('mobile-menu-sheet-close')));
     await tester.pumpAndSettle();
+    expect(sheet, findsNothing);
+
+    await setRoster(true);
+    await tester.tap(find.text('Connected viewers'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Disconnect Laptop?'));
+    await tester.pumpAndSettle();
+    ffi.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+    expect(sheet, findsNothing);
+    expect(ffi.dialogManager.hasOpenDialogs, isFalse);
     expect(tester.takeException(), isNull);
   }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
