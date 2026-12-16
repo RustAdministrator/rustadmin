@@ -137,12 +137,20 @@ pub fn install_me(_options: String, _path: String, _silent: bool, _debug: bool) 
     }
     #[cfg(windows)]
     std::thread::spawn(move || {
-        if is_upgrade_mode() {
-            allow_err!(crate::platform::windows::upgrade_me(_debug));
+        let result = if is_upgrade_mode() {
+            crate::platform::windows::upgrade_me(_debug)
         } else {
-            allow_err!(crate::platform::windows::install_me(
-                &_options, _path, _silent, _debug
-            ));
+            crate::platform::windows::install_me(&_options, _path, _silent, _debug)
+        };
+        if let Err(err) = result {
+            log::error!("Windows installation failed: {err:#}");
+            if !_silent {
+                crate::platform::windows::message_box(&format!(
+                    "{}\n\n{err:#}!",
+                    crate::client::translate("Update failed!".to_owned())
+                ));
+            }
+            std::process::exit(1);
         }
         std::process::exit(0);
     });

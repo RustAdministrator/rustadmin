@@ -584,14 +584,32 @@ class _DesktopTabState extends State<DesktopTab>
 
   List<Widget> _tabWidgets = [];
   Widget _buildPageView() {
+    if (tabType == DesktopTabType.main) {
+      // PageView can mount and discard an appended page before jumpToPage.
+      // Disposing a session closes its connection. Keep one subtree per tab
+      // until it is removed, even when tabs are replaced in the same frame.
+      return Obx(() {
+        final current = state.value;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            for (var i = 0; i < current.tabs.length; i++)
+              Visibility(
+                key: ObjectKey(current.tabs[i]),
+                visible: i == current.selected,
+                maintainState: true,
+                child: current.tabs[i].page,
+              ),
+          ],
+        );
+      });
+    }
     final child = Container(
         child: Obx(() => PageView(
             controller: state.value.pageController,
             physics: NeverScrollableScrollPhysics(),
             children: () {
-              if (tabType == DesktopTabType.cm || tabType == DesktopTabType.main) {
-                // Closing and reopening a session in one frame can change
-                // the page identity without changing the number of tabs.
+              if (tabType == DesktopTabType.cm) {
                 return state.value.tabs.map((tab) {
                   return tab.page;
                 }).toList();
