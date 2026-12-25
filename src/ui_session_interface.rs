@@ -4123,6 +4123,28 @@ mod keyboard_sender_regression_tests {
     }
 
     #[test]
+    fn handoff_releases_native_modifiers_only_to_the_previous_session() {
+        let _state_guard = KeyboardStateGuard::new();
+        let (old, mut first) = sender_session("Mac OS");
+        let (new, mut second) = sender_session("Windows");
+        old.lc.write().unwrap().get_config().keyboard_mode = "legacy".to_owned();
+        let down = send_native_key(&old, &mut first, "legacy", rdev::Key::ControlLeft, "", true);
+        assert!(down.down);
+        assert!(crate::keyboard::client::get_modifiers_state(false, false, false, false).1);
+
+        crate::keyboard::release_held_keys_for_test(&old);
+        let up = receive_key_event(&mut first);
+        assert!(!up.down);
+        assert_eq!(up.mode.enum_value(), Ok(KeyboardMode::Legacy));
+        assert_eq!(up.union, down.union);
+        assert!(!crate::keyboard::client::get_modifiers_state(false, false, false, false).1);
+
+        crate::keyboard::release_held_keys_for_test(&new);
+        assert!(first.try_recv().is_err());
+        assert!(second.try_recv().is_err());
+    }
+
+    #[test]
     fn legacy_control_letters_keep_identity_through_release_after_control_up() {
         let _state_guard = KeyboardStateGuard::new();
         let (session, mut receiver) = sender_session("Mac OS");

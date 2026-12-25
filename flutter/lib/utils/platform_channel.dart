@@ -40,6 +40,11 @@ class RdPlatformChannel {
   final MethodChannel _hostMethodChannel =
       MethodChannel("org.rustdesk.rustdesk/host");
 
+  // Shared by the tabs in this engine, with one native observer per window.
+  late final Stream<bool> keyboardWindowFocus = const EventChannel(
+    'org.rustdesk.rustdesk/keyboardFocus',
+  ).receiveBroadcastStream().cast<bool>();
+
   Future<bool> isConnectionWindowFocused() async =>
       await _hostMethodChannel.invokeMethod<bool>('isConnectionWindowFocused') ?? false;
 

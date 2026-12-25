@@ -130,6 +130,27 @@ bool shouldRestoreRemoteKeyboardFocus({
     activeTab &&
     !editableTextFocused;
 
+// Returning to a fullscreen Space need not deliver a new pointer enter.
+bool shouldResumeRemoteKeyboardCapture({
+  required bool cursorOverImage,
+  required bool macOSFullscreen,
+  required bool windowsCanvasFocused,
+}) =>
+    cursorOverImage || macOSFullscreen || windowsCanvasFocused;
+
+// A platform focus query may finish after a blur, pointer exit or tab switch.
+class RemoteKeyboardActivation {
+  int _generation = 0;
+
+  void cancel() => ++_generation;
+
+  Future<bool> verify(Future<bool> Function() isForeground) async {
+    final generation = ++_generation;
+    final focused = await isForeground();
+    return focused && generation == _generation;
+  }
+}
+
 bool shouldCloseMainWindowWithSessions({
   required bool hasHostedRemoteSessions,
 }) =>

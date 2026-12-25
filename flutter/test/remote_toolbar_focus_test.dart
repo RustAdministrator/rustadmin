@@ -247,28 +247,19 @@ void main() {
     expect(stateGlobal.getInputSource(), 'Input source 1');
   });
 
-  test('pointer-down recovery only rearms a missed non-Windows enter', () {
-    expect(
-      shouldRearmDesktopRemoteInputOnPointerDown(
-        isWindowsPlatform: false,
-        cursorOverImage: false,
-      ),
-      isTrue,
-    );
-    expect(
-      shouldRearmDesktopRemoteInputOnPointerDown(
-        isWindowsPlatform: false,
-        cursorOverImage: true,
-      ),
-      isFalse,
-    );
-    expect(
-      shouldRearmDesktopRemoteInputOnPointerDown(
-        isWindowsPlatform: true,
-        cursorOverImage: false,
-      ),
-      isFalse,
-    );
+  test('canvas clicks recover capture even with stale hover on Windows and macOS', () {
+    for (final inside in [true, false]) {
+      bool rearm({bool windows = false, bool macOS = false}) =>
+          shouldRearmDesktopRemoteInputOnPointerDown(
+            isWindowsPlatform: windows,
+            isMacOSPlatform: macOS,
+            cursorOverImage: inside,
+          );
+
+      expect(rearm(windows: true), isTrue);
+      expect(rearm(macOS: true), isTrue);
+      expect(rearm(), !inside);
+    }
   });
 
   for (final vertical in [false, true]) {

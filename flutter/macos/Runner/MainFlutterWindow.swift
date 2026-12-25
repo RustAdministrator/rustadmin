@@ -18,6 +18,58 @@ import window_manager
 import window_size
 import texture_rgba_renderer
 
+// A Space switch can leave the pointer stationary over a fullscreen viewer.
+// Observe each engine's own window for the lifetime of its Dart subscription.
+private final class KeyboardWindowFocus: NSObject, FlutterStreamHandler {
+    private weak var view: NSView?
+    private var sink: FlutterEventSink?
+
+    init(view: NSView?) {
+        self.view = view
+        super.init()
+    }
+
+    static func isFocused(_ window: NSWindow) -> Bool {
+        return NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace
+            && window.isVisible && !window.isMiniaturized
+    }
+
+    func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+        stop()
+        sink = events
+        let center = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification,
+                     NSApplication.didResignActiveNotification,
+                     NSWindow.didBecomeKeyNotification,
+                     NSWindow.didResignKeyNotification] {
+            center.addObserver(self, selector: #selector(updateFocus(_:)), name: name, object: nil)
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateFocus(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        return nil
+    }
+
+    @objc private func updateFocus(_ notification: Notification) {
+        guard let window = view?.window else { return }
+        if let changed = notification.object as? NSWindow, changed !== window { return }
+        sink?(Self.isFocused(window))
+    }
+
+    func onCancel(withArguments arguments: Any?) -> FlutterError? {
+        stop()
+        return nil
+    }
+
+    private func stop() {
+        NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        sink = nil
+    }
+
+    deinit { stop() }
+}
+
 // Global state for relative mouse mode
 // All properties and methods must be accessed on the main thread since they
 // interact with NSEvent monitors, CoreGraphics APIs, and Flutter channels.
@@ -398,10 +450,13 @@ class MainFlutterWindow: NSWindow {
     }
 
     private func isConnectionWindowFocused(window: NSWindow) -> Bool {
-        return window.isKeyWindow && NSApp.isActive
+        return KeyboardWindowFocus.isFocused(window)
     }
 
     public func setMethodHandler(registrar: FlutterPluginRegistrar, isMainWindow: Bool = false) {
+        let focusChannel = FlutterEventChannel(
+            name: "org.rustdesk.rustdesk/keyboardFocus", binaryMessenger: registrar.messenger)
+        focusChannel.setStreamHandler(KeyboardWindowFocus(view: registrar.view))
         let channel = FlutterMethodChannel(name: "org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)
         if isMainWindow {
             mainHostChannel = channel
