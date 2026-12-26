@@ -75,6 +75,8 @@ mod capture_textures;
 mod connection;
 pub mod display_service;
 mod input_authorization;
+#[cfg(any(target_os = "macos", all(test, any(windows, target_os = "linux"))))]
+mod macos_modifiers;
 mod login_failure_check;
 mod pairing_guard;
 mod permission_prompt;

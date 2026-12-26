@@ -375,16 +375,14 @@ impl LockModesHandler {
         //     CGEventSourceStateID::CombinedSessionState,
         //     rdev::kVK_CapsLock,
         // );
-        let local_caps_enabled = unsafe {
-            let _lock = VIRTUAL_INPUT_MTX.lock();
-            VIRTUAL_INPUT_STATE
+        let local_caps_enabled = VIRTUAL_INPUT_STATE.with(|state| {
+            state
+                .borrow()
                 .as_ref()
-                .map_or(false, |input| input.capslock_down)
-        };
-        if event_caps_enabled && !local_caps_enabled {
-            press_capslock();
-        } else if !event_caps_enabled && local_caps_enabled {
-            release_capslock();
+                .is_some_and(|input| input.capslock_down)
+        });
+        if event_caps_enabled != local_caps_enabled {
+            set_capslock(event_caps_enabled);
         }
 
         Self {}
@@ -697,26 +695,6 @@ const MOUSE_ACTIVE_DISTANCE: i32 = 5;
 
 static RECORD_CURSOR_POS_RUNNING: AtomicBool = AtomicBool::new(false);
 
-// https://github.com/rustdesk/rustdesk/issues/9729
-// We need to do some special handling for macOS when using the legacy mode.
-#[cfg(target_os = "macos")]
-static LAST_KEY_LEGACY_MODE: AtomicBool = AtomicBool::new(true);
-// We use enigo to
-// 1. Simulate mouse events
-// 2. Simulate the legacy mode key events
-// 3. Simulate the functioin key events, like LockScreen
-#[inline]
-#[cfg(target_os = "macos")]
-fn enigo_ignore_flags() -> bool {
-    !LAST_KEY_LEGACY_MODE.load(Ordering::SeqCst)
-}
-#[inline]
-#[cfg(target_os = "macos")]
-fn set_last_legacy_mode(v: bool) {
-    LAST_KEY_LEGACY_MODE.store(v, Ordering::SeqCst);
-    ENIGO.lock().unwrap().set_ignore_flags(!v);
-}
-
 pub fn try_start_record_cursor_pos() -> Option<thread::JoinHandle<()>> {
     if RECORD_CURSOR_POS_RUNNING.load(Ordering::SeqCst) {
         return None;
@@ -769,7 +747,7 @@ struct VirtualInputState {
     capslock_down: bool,
     // Each reusable source is confined to one keyboard family. Its type is
     // configured before event construction without changing other sessions.
-    physical_sources: [core_graphics::event_source::CGEventSource; 3],
+    physical_sources: [core_graphics::event_source::CGEventSource; 4],
 }
 
 #[cfg(target_os = "macos")]
@@ -781,7 +759,7 @@ impl VirtualInputState {
             )
             .ok()
         };
-        let physical_sources = [new_source()?, new_source()?, new_source()?];
+        let physical_sources = [new_source()?, new_source()?, new_source()?, new_source()?];
         VirtualInput::new(
             CGEventSourceStateID::CombinedSessionState,
             // Note: `CGEventTapLocation::Session` will be affected by the mouse events.
@@ -807,12 +785,18 @@ impl VirtualInputState {
         .ok()
     }
 
-    fn simulate_physical(&self, code: u16, down: bool, family: KeyboardFamily) -> ResultType<()> {
+    fn simulate_physical(
+        &self,
+        code: u16,
+        down: bool,
+        family: KeyboardFamily,
+        modifiers: u32,
+    ) -> ResultType<()> {
         let source = match family {
             KeyboardFamily::Ansi => &self.physical_sources[0],
             KeyboardFamily::Iso => &self.physical_sources[1],
             KeyboardFamily::Jis => &self.physical_sources[2],
-            KeyboardFamily::KeyboardFamilyUnknown => hbb_common::bail!("Physical keyboard family is missing"),
+            KeyboardFamily::KeyboardFamilyUnknown => &self.physical_sources[3],
         };
         let event = crate::platform::macos_keyboard::new_physical_key_event(
             source.clone(),
@@ -821,6 +805,20 @@ impl VirtualInputState {
             family,
         )
         .map_err(|_| hbb_common::anyhow::anyhow!("Could not construct physical key event"))?;
+        // The source combines flags from every viewer. Retain the system's
+        // lock and function flags, but apply this sender's own shortcut keys.
+        use core_graphics::event::CGEventFlags as Flags;
+        use hbb_common::keyboard::*;
+        let mut flags = event.get_flags();
+        for (bit, flag) in [
+            (KEYBOARD_MODIFIER_CONTROL, Flags::CGEventFlagControl),
+            (KEYBOARD_MODIFIER_SHIFT, Flags::CGEventFlagShift),
+            (KEYBOARD_MODIFIER_ALT, Flags::CGEventFlagAlternate),
+            (KEYBOARD_MODIFIER_META, Flags::CGEventFlagCommand),
+        ] {
+            flags.set(flag, modifiers & bit != 0);
+        }
+        event.set_flags(flags);
         event.post(CGEventTapLocation::Session);
         Ok(())
     }
@@ -831,10 +829,28 @@ impl VirtualInputState {
     }
 }
 
+// All access, including disconnects and stale-key cleanup, runs on QUEUE.
+// A second viewer must not replace the first viewer's event sources.
 #[cfg(target_os = "macos")]
-static VIRTUAL_INPUT_MTX: Mutex<()> = Mutex::new(());
+thread_local! {
+    static VIRTUAL_INPUT_STATE: std::cell::RefCell<Option<VirtualInputState>> = const { std::cell::RefCell::new(None) };
+    static MAC_MODIFIERS: std::cell::RefCell<macos_modifiers::Modifiers> = Default::default();
+}
+
 #[cfg(target_os = "macos")]
-static mut VIRTUAL_INPUT_STATE: Option<VirtualInputState> = None;
+fn with_virtual_input(f: impl FnOnce(&mut VirtualInputState)) {
+    VIRTUAL_INPUT_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if state.is_none() {
+            *state = VirtualInputState::new();
+        }
+        if let Some(input) = state.as_mut() {
+            f(input);
+        } else {
+            log::error!("Could not initialize macOS keyboard input");
+        }
+    });
+}
 
 // First call set_uinput() will create keyboard and mouse clients.
 // The clients are ipc connections that must live shorter than tokio runtime.
@@ -1014,6 +1030,12 @@ pub fn fix_key_down_timeout_loop() {
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(10_000));
         fix_key_down_timeout(false);
+        #[cfg(target_os = "macos")]
+        QUEUE.exec_async(|| {
+            if let Some(cutoff) = Instant::now().checked_sub(HELD_KEY_TIMEOUT) {
+                MAC_MODIFIERS.with(|state| state.borrow_mut().expire(cutoff, post_modifier));
+            }
+        });
     });
     if let Err(err) = ctrlc::set_handler(move || {
         fix_key_down_timeout_at_exit();
@@ -1028,6 +1050,10 @@ pub fn fix_key_down_timeout_at_exit() {
         return;
     }
     EXITING.store(true, Ordering::SeqCst);
+    #[cfg(target_os = "macos")]
+    QUEUE.exec_async(|| {
+        MAC_MODIFIERS.with(|state| state.borrow_mut().expire(Instant::now(), post_modifier));
+    });
     fix_key_down_timeout(true);
     log::info!("fix_key_down_timeout_at_exit");
 }
@@ -1084,10 +1110,8 @@ fn release_record_key(record_key: KeysDown, _family: KeyboardFamily) {
         KeysDown::RdevKey(raw_key) => {
             #[cfg(target_os = "macos")]
             if let RawKey::MacVirtualKeycode(code) = raw_key {
-                if _family != KeyboardFamily::KeyboardFamilyUnknown {
-                    simulate_physical_macos(code as _, false, _family);
-                    return;
-                }
+                simulate_physical_macos(code, false, _family, 0);
+                return;
             }
             simulate_(&EventType::KeyRelease(RdevKey::RawKey(raw_key)));
         }
@@ -1105,6 +1129,8 @@ fn release_record_key(record_key: KeysDown, _family: KeyboardFamily) {
     func();
 }
 
+const HELD_KEY_TIMEOUT: Duration = Duration::from_secs(360);
+
 fn fix_key_down_timeout(force: bool) {
     let key_down = KEYS_DOWN.lock().unwrap();
     if key_down.is_empty() {
@@ -1114,7 +1140,7 @@ fn fix_key_down_timeout(force: bool) {
     drop(key_down);
 
     for (record_key, state) in cloned.into_iter() {
-        if force || state.since.elapsed().as_millis() >= 360_000 {
+        if force || state.since.elapsed() >= HELD_KEY_TIMEOUT {
             record_pressed_key(record_key, false);
             release_record_key(record_key, state.family);
         }
@@ -1123,6 +1149,7 @@ fn fix_key_down_timeout(force: bool) {
 
 // e.g. current state of ctrl is down, but ctrl not in modifier, we should change ctrl to up, to make modifier state sync between remote and local
 #[inline]
+#[cfg(not(target_os = "macos"))]
 fn fix_modifier(
     modifiers: &[EnumOrUnknown<ControlKey>],
     key0: ControlKey,
@@ -1140,6 +1167,7 @@ fn fix_modifier(
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn fix_modifiers(modifiers: &[EnumOrUnknown<ControlKey>], en: &mut Enigo, ck: i32) {
     if ck != ControlKey::Shift.value() {
         fix_modifier(modifiers, ControlKey::Shift, Key::Shift, en);
@@ -1308,20 +1336,20 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     crate::platform::windows::try_change_desktop();
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
-    let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
-    en.set_ignore_flags(enigo_ignore_flags());
+    if evt_type == MOUSE_TYPE_DOWN {
+        reconcile_modifiers(conn, &evt.modifiers);
+    }
+    let mut en = ENIGO.lock().unwrap();
     #[cfg(not(target_os = "macos"))]
     let mut to_release = Vec::new();
+    #[cfg(target_os = "macos")]
+    set_event_flags(&mut en, &evt.modifiers);
+    #[cfg(not(target_os = "macos"))]
     if evt_type == MOUSE_TYPE_DOWN {
         fix_modifiers(&evt.modifiers[..], &mut en, 0);
-        #[cfg(target_os = "macos")]
-        en.reset_flag();
         for ref ck in evt.modifiers.iter() {
             if let Some(key) = KEY_MAP.get(&ck.value()) {
-                #[cfg(target_os = "macos")]
-                en.add_flag(key);
-                #[cfg(not(target_os = "macos"))]
                 if key != &Key::CapsLock && key != &Key::NumLock {
                     if !get_modifier_state(key.clone(), &mut en) {
                         en.key_down(key.clone()).ok();
@@ -1590,7 +1618,7 @@ pub fn handle_key(evt: &KeyEvent) {
 pub fn handle_key(evt: &KeyEvent) {
     // having GUI, run main GUI thread, otherwise crash
     let evt = evt.clone();
-    QUEUE.exec_async(move || handle_key_(&evt));
+    QUEUE.exec_async(move || handle_key_(&evt, None));
     // Key sleep is required for macOS.
     // If we don't sleep, the key press/release events may not take effect.
     //
@@ -1602,19 +1630,42 @@ pub fn handle_key(evt: &KeyEvent) {
 }
 
 #[cfg(target_os = "macos")]
-#[inline]
-fn reset_input() {
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        VIRTUAL_INPUT_STATE = VirtualInputState::new();
-    }
+fn post_modifier(key: RdevKey, down: bool) {
+    simulate_(&if down {
+        EventType::KeyPress(key)
+    } else {
+        EventType::KeyRelease(key)
+    });
 }
 
 #[cfg(target_os = "macos")]
-pub fn reset_input_ondisconn() {
-    QUEUE.exec_async(reset_input);
+fn reconcile_modifiers(conn: i32, modifiers: &[EnumOrUnknown<ControlKey>]) {
+    let mask = macos_modifiers::snapshot(modifiers);
+    MAC_MODIFIERS.with(|state| state.borrow_mut().reconcile(conn, mask, post_modifier));
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn release_session_modifiers(conn: i32) {
+    QUEUE.exec_async(move || reconcile_modifiers(conn, &[]));
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn handle_session_key(conn: i32, mut evt: KeyEvent) {
+    // A modifier tap is handled atomically by the ownership tracker. Other
+    // synthetic taps retain the usual delay between their down and up.
+    if evt.press && !macos_modifiers::is_modifier(&evt) {
+        evt.press = false;
+        evt.down = true;
+        let down = evt.clone();
+        QUEUE.exec_async(move || handle_key_(&down, Some(conn)));
+        key_sleep();
+        evt.down = false;
+    }
+    QUEUE.exec_async(move || handle_key_(&evt, Some(conn)));
+    key_sleep();
+}
+
+#[cfg(not(target_os = "macos"))]
 fn sim_rdev_rawkey_position(code: KeyCode, keydown: bool) {
     #[cfg(target_os = "windows")]
     let rawkey = RawKey::ScanCode(code);
@@ -1623,8 +1674,6 @@ fn sim_rdev_rawkey_position(code: KeyCode, keydown: bool) {
     // // to-do: test android
     // #[cfg(target_os = "android")]
     // let rawkey = RawKey::LinuxConsoleKeycode(code);
-    #[cfg(target_os = "macos")]
-    let rawkey = RawKey::MacVirtualKeycode(code);
 
     // map mode(1): Send keycode according to the peer platform.
     record_pressed_key(KeysDown::RdevKey(rawkey), keydown);
@@ -1650,58 +1699,37 @@ fn sim_rdev_rawkey_virtual(code: u32, keydown: bool) {
 }
 
 #[cfg(target_os = "macos")]
-fn simulate_physical_macos(code: u16, down: bool, family: KeyboardFamily) {
-    // Access uses the existing serialized native input owner; keyboard family
-    // is an event argument and is never stored as process-wide configuration.
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        if let Some(input) = VIRTUAL_INPUT_STATE.as_ref() {
-            if let Err(error) = input.simulate_physical(code, down, family) {
-                log::error!("Could not inject physical keyboard event: {error}");
-            }
+fn simulate_physical_macos(code: u16, down: bool, family: KeyboardFamily, modifiers: u32) {
+    with_virtual_input(|input| {
+        if let Err(error) = input.simulate_physical(code, down, family, modifiers) {
+            log::error!("Could not inject physical keyboard event: {error}");
         }
-    }
+    });
 }
 
-#[inline]
 #[cfg(target_os = "macos")]
 fn simulate_(event_type: &EventType) {
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        if let Some(input) = VIRTUAL_INPUT_STATE.as_ref() {
-            let _ = input.simulate(&event_type);
+    with_virtual_input(|input| {
+        if let Err(error) = input.simulate(event_type) {
+            log::error!("Could not inject macOS keyboard event: {error}");
         }
-    }
-}
-
-#[inline]
-#[cfg(target_os = "macos")]
-fn press_capslock() {
-    let caps_key = RdevKey::RawKey(rdev::RawKey::MacVirtualKeycode(rdev::kVK_CapsLock));
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        if let Some(input) = VIRTUAL_INPUT_STATE.as_mut() {
-            if input.simulate(&EventType::KeyPress(caps_key)).is_ok() {
-                input.capslock_down = true;
-                key_sleep();
-            }
-        }
-    }
+    });
 }
 
 #[cfg(target_os = "macos")]
-#[inline]
-fn release_capslock() {
-    let caps_key = RdevKey::RawKey(rdev::RawKey::MacVirtualKeycode(rdev::kVK_CapsLock));
-    unsafe {
-        let _lock = VIRTUAL_INPUT_MTX.lock();
-        if let Some(input) = VIRTUAL_INPUT_STATE.as_mut() {
-            if input.simulate(&EventType::KeyRelease(caps_key)).is_ok() {
-                input.capslock_down = false;
-                key_sleep();
-            }
+fn set_capslock(down: bool) {
+    let caps_key = RdevKey::RawKey(RawKey::MacVirtualKeycode(rdev::kVK_CapsLock));
+    let event = if down {
+        EventType::KeyPress(caps_key)
+    } else {
+        EventType::KeyRelease(caps_key)
+    };
+    with_virtual_input(|input| {
+        if input.simulate(&event).is_ok() {
+            input.capslock_down = down;
+            key_sleep();
         }
-    }
+    });
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1725,6 +1753,7 @@ fn char_value_to_key(value: u32) -> Key {
     Key::Layout(std::char::from_u32(value).unwrap_or('\0'))
 }
 
+#[cfg(not(target_os = "macos"))]
 fn map_keyboard_mode(evt: &KeyEvent) {
     #[cfg(windows)]
     log_windows_input_state_once("first-input-keyboard");
@@ -1738,21 +1767,6 @@ fn map_keyboard_mode(evt: &KeyEvent) {
         return;
     }
 
-    #[cfg(target_os = "macos")]
-    if let Ok(family) = evt.keyboard_family.enum_value() {
-        if family != KeyboardFamily::KeyboardFamilyUnknown {
-            let Ok(code) = u16::try_from(evt.chr()) else {
-                return;
-            };
-            record_pressed_key_with_family(
-                KeysDown::RdevKey(RawKey::MacVirtualKeycode(code as _)),
-                evt.down,
-                family,
-            );
-            simulate_physical_macos(code, evt.down, family);
-            return;
-        }
-    }
     sim_rdev_rawkey_position(evt.chr() as _, evt.down);
 }
 
@@ -1770,17 +1784,24 @@ fn wayland_send_raw_key(code: u16, down: bool) {
 }
 
 #[cfg(target_os = "macos")]
-fn add_flags_to_enigo(en: &mut Enigo, key_event: &KeyEvent) {
-    // When long-pressed the command key, then press and release
-    // the Tab key, there should be CGEventFlagCommand in the flag.
+fn set_event_flags(en: &mut Enigo, modifiers: &[EnumOrUnknown<ControlKey>]) {
+    // Enigo stores flags between calls and only recognizes the left-hand
+    // names for these flags. Each event carries its own complete snapshot.
     en.reset_flag();
-    for ck in key_event.modifiers.iter() {
+    for ck in modifiers {
         if let Some(key) = KEY_MAP.get(&ck.value()) {
-            en.add_flag(key);
+            en.add_flag(match key {
+                Key::RightControl => &Key::Control,
+                Key::RightShift => &Key::Shift,
+                Key::RightAlt => &Key::Alt,
+                Key::RWin => &Key::Meta,
+                key => key,
+            });
         }
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn get_control_key_value(key_event: &KeyEvent) -> i32 {
     if let Some(key_event::Union::ControlKey(ck)) = key_event.union {
         ck.value()
@@ -1810,6 +1831,7 @@ fn has_hotkey_modifiers(key_event: &KeyEvent) -> bool {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn release_unpressed_modifiers(en: &mut Enigo, key_event: &KeyEvent) {
     let ck_value = get_control_key_value(key_event);
     fix_modifiers(&key_event.modifiers[..], en, ck_value);
@@ -1845,11 +1867,11 @@ fn press_modifiers(en: &mut Enigo, key_event: &KeyEvent, to_release: &mut Vec<Ke
 
 fn sync_modifiers(en: &mut Enigo, key_event: &KeyEvent, _to_release: &mut Vec<Key>) {
     #[cfg(target_os = "macos")]
-    add_flags_to_enigo(en, key_event);
+    set_event_flags(en, &key_event.modifiers);
 
+    #[cfg(not(target_os = "macos"))]
     if key_event.down {
         release_unpressed_modifiers(en, key_event);
-        #[cfg(not(target_os = "macos"))]
         press_modifiers(en, key_event, _to_release);
     }
 }
@@ -2481,7 +2503,12 @@ fn translate_keyboard_mode(evt: &KeyEvent) {
             let mut en = ENIGO.lock().unwrap();
 
             #[cfg(target_os = "macos")]
-            en.key_sequence(seq);
+            {
+                // Committed text already includes the viewer's layout and
+                // modifiers. Do not turn it into another viewer's shortcut.
+                en.reset_flag();
+                en.key_sequence(seq);
+            }
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             {
                 #[cfg(target_os = "windows")]
@@ -2588,8 +2615,6 @@ fn translate_keyboard_mode(evt: &KeyEvent) {
                     sim_rdev_rawkey_position(evt.chr() as _, evt.down);
                 }
             }
-            #[cfg(target_os = "macos")]
-            sim_rdev_rawkey_position(evt.chr() as _, evt.down);
         }
         Some(key_event::Union::Unicode(..)) => {
             // Do not handle unicode for now.
@@ -2706,9 +2731,23 @@ fn is_legacy_mode(evt: &KeyEvent) -> bool {
     evt.mode.enum_value_or(KeyboardMode::Legacy) == KeyboardMode::Legacy
 }
 
-pub fn handle_key_(evt: &KeyEvent) {
+pub fn handle_key_(evt: &KeyEvent, #[cfg(target_os = "macos")] conn: Option<i32>) {
     if EXITING.load(Ordering::SeqCst) {
         return;
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(conn) = conn {
+        if MAC_MODIFIERS.with(|state| {
+            state
+                .borrow_mut()
+                .handle(conn, evt, Instant::now(), post_modifier)
+        }) {
+            return;
+        }
+        if evt.down && is_legacy_mode(evt) {
+            reconcile_modifiers(conn, &evt.modifiers);
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2746,23 +2785,26 @@ pub fn handle_key_(evt: &KeyEvent) {
     }
 
     match evt.mode.enum_value() {
+        #[cfg(target_os = "macos")]
+        Ok(KeyboardMode::Map | KeyboardMode::Translate) if evt.has_chr() => {
+            let Ok(code) = u16::try_from(evt.chr()) else {
+                return;
+            };
+            let family = evt.keyboard_family.enum_value_or_default();
+            let mask = conn.map_or(0, |id| MAC_MODIFIERS.with(|state| state.borrow().mask(id)));
+            record_pressed_key_with_family(
+                KeysDown::RdevKey(RawKey::MacVirtualKeycode(code)),
+                evt.down,
+                family,
+            );
+            simulate_physical_macos(code, evt.down, family, mask);
+        }
         Ok(KeyboardMode::Map) => {
-            #[cfg(target_os = "macos")]
-            set_last_legacy_mode(false);
+            #[cfg(not(target_os = "macos"))]
             map_keyboard_mode(evt);
         }
-        Ok(KeyboardMode::Translate) => {
-            #[cfg(target_os = "macos")]
-            set_last_legacy_mode(false);
-            translate_keyboard_mode(evt);
-        }
-        _ => {
-            // All key down events are started from here,
-            // so we can reset the flag of last legacy mode here.
-            #[cfg(target_os = "macos")]
-            set_last_legacy_mode(true);
-            legacy_keyboard_mode(evt);
-        }
+        Ok(KeyboardMode::Translate) => translate_keyboard_mode(evt),
+        _ => legacy_keyboard_mode(evt),
     }
 }
 

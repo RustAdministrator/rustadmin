@@ -537,6 +537,8 @@ enum MessageInput {
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Key((KeyEvent, bool)),
+    #[cfg(target_os = "macos")]
+    ReleaseModifiers,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Pointer((PointerDeviceEvent, i32)),
     BlockOn,
@@ -2066,7 +2068,7 @@ pub struct Connection {
     voice_call_request_timestamp: Option<NonZeroI64>,
     voice_calling: bool,
     options_in_login: Option<OptionMessage>,
-    #[cfg(not(any(target_os = "ios")))]
+    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
     pressed_modifiers: HashSet<rdev::Key>,
     remote_input_authorization: RemoteInputAuthorizationGate,
     keyboard_input_receive_state: KeyboardInputReceiveState,
@@ -2443,7 +2445,7 @@ impl Connection {
             voice_call_request_timestamp: None,
             voice_calling: false,
             options_in_login: None,
-            #[cfg(not(any(target_os = "ios")))]
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
             pressed_modifiers: Default::default(),
             remote_input_authorization: Default::default(),
             keyboard_input_receive_state: Default::default(),
@@ -2577,7 +2579,7 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let input_pause = conn.input_pause.clone();
-            std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned, input_pause));
+            std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned, input_pause, id));
         }
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
         let mut text_input_focus_timer =
@@ -3388,6 +3390,7 @@ impl Connection {
         receiver: std_mpsc::Receiver<MessageInput>,
         tx: Sender,
         input_pause: permission_prompt::InputPauseFlags,
+        _conn_id: i32,
     ) {
         let mut block_input_mode = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -3395,8 +3398,6 @@ impl Connection {
             rdev::set_mouse_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
             rdev::set_keyboard_extra_info(enigo::ENIGO_INPUT_EXTRA_VALUE);
         }
-        #[cfg(target_os = "macos")]
-        reset_input_ondisconn();
         loop {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
@@ -3445,21 +3446,31 @@ impl Connection {
                         if is_enter(&msg) {
                             CLICK_TIME.store(get_time(), Ordering::SeqCst);
                         }
-                        // Set the press state to false, use `down` only in `handle_key()`.
-                        msg.press = false;
-                        if press {
-                            msg.down = true;
+                        #[cfg(target_os = "macos")]
+                        {
+                            msg.press = press;
+                            handle_session_key(_conn_id, msg);
                         }
-                        handle_key(&msg);
-                        if press {
-                            msg.down = false;
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            msg.press = false;
+                            if press {
+                                msg.down = true;
+                            }
                             handle_key(&msg);
+                            if press {
+                                msg.down = false;
+                                handle_key(&msg);
+                            }
                         }
                         if input_pause.is_low_priv() {
                             permission_prompt::PERMISSION_PROMPTS
                                 .note_low_priv_input(permission_prompt::mono_ms());
                         }
                     }
+                    // Releases must also run while a permission prompt pauses new input.
+                    #[cfg(target_os = "macos")]
+                    MessageInput::ReleaseModifiers => release_session_modifiers(_conn_id),
                     MessageInput::Pointer((msg, id)) => {
                         // Touch contacts have no per-event release flag here, so a
                         // paused pointer event is dropped as a whole; the platform
@@ -3535,6 +3546,8 @@ impl Connection {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        release_session_modifiers(_conn_id);
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
         log::debug!("Input thread exited");
@@ -5493,14 +5506,14 @@ impl Connection {
                     event.set_control_key(ControlKey::Backspace);
                     event.mode = KeyboardMode::Legacy.into();
                     event.press = true;
-                    self.dispatch_key_event(event, false);
+                    self.dispatch_key_event(event);
                 }
                 for _ in 0..text.delete_after_graphemes {
                     let mut event = KeyEvent::new();
                     event.set_control_key(ControlKey::Delete);
                     event.mode = KeyboardMode::Legacy.into();
                     event.press = true;
-                    self.dispatch_key_event(event, false);
+                    self.dispatch_key_event(event);
                 }
                 if !text.text.is_empty() {
                     let mut event = KeyEvent::new();
@@ -5510,7 +5523,7 @@ impl Connection {
                     event.source_language_tag = text.source_language_tag;
                     event.source_layout_type = text.source_layout_type;
                     event.source_layout_text = text.prefer_physical;
-                    self.dispatch_key_event(event, false);
+                    self.dispatch_key_event(event);
                 }
             }
             Some(keyboard_input::Union::PhysicalKey(key)) => {
@@ -5522,14 +5535,14 @@ impl Connection {
                     );
                     return;
                 };
-                self.dispatch_key_event(event, true);
+                self.dispatch_key_event(event);
             }
             _ => {}
         }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn dispatch_key_event(&mut self, mut me: KeyEvent, stateful_physical_key: bool) {
+    fn dispatch_key_event(&mut self, mut me: KeyEvent) {
         if me.mode.enum_value_or_default() == KeyboardMode::Map {
             let Ok(family) = me.keyboard_family.enum_value() else {
                 return;
@@ -5553,6 +5566,26 @@ impl Connection {
             CLICK_TIME.store(get_time(), Ordering::SeqCst);
         }
 
+        // macOS accounts for both native and V2 modifiers after the queue's
+        // permission check, where overlapping connections can be reconciled.
+        #[cfg(target_os = "macos")]
+        let is_press = me.press;
+        #[cfg(not(target_os = "macos"))]
+        let is_press = Self::track_modifier(&mut self.pressed_modifiers, &me);
+        if is_press {
+            match me.union {
+                Some(key_event::Union::Unicode(_)) | Some(key_event::Union::Seq(_)) => {
+                    self.input_key(me, false);
+                }
+                _ => self.input_key(me, true),
+            }
+        } else {
+            self.input_key(me, false);
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    fn track_modifier(held: &mut HashSet<rdev::Key>, me: &KeyEvent) -> bool {
         let key = match me.mode.enum_value() {
             Ok(KeyboardMode::Map) => Some(crate::keyboard::keycode_to_rdev_key(me.chr())),
             Ok(KeyboardMode::Translate) => {
@@ -5567,34 +5600,30 @@ impl Connection {
         .filter(crate::keyboard::is_modifier);
 
         let is_press = if cfg!(target_os = "linux") {
-            (me.press || me.down) && !(crate::is_modifier(&me) || key.is_some())
+            (me.press || me.down) && !(crate::is_modifier(me) || key.is_some())
         } else {
             me.press
         };
 
         if let Some(key) = key {
-            if stateful_physical_key && me.down {
-                self.pressed_modifiers.insert(key);
-            } else if !stateful_physical_key && is_press {
-                self.pressed_modifiers.insert(key);
+            // Native and V2 key-downs both need cleanup. A synthetic tap
+            // already includes its release and must not leave a held key.
+            if me.down && !is_press {
+                held.insert(key);
             } else {
-                self.pressed_modifiers.remove(&key);
+                held.remove(&key);
             }
         }
 
-        if is_press {
-            match me.union {
-                Some(key_event::Union::Unicode(_)) | Some(key_event::Union::Seq(_)) => {
-                    self.input_key(me, false);
-                }
-                _ => self.input_key(me, true),
-            }
-        } else {
-            self.input_key(me, false);
-        }
+        is_press
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "macos")]
+    fn release_pressed_modifiers_via_input(&mut self) {
+        self.tx_input.send(MessageInput::ReleaseModifiers).ok();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     fn release_pressed_modifiers_via_input(&mut self) {
         #[cfg(target_os = "linux")]
         if self.greeter_view {
@@ -6980,7 +7009,7 @@ impl Connection {
                     if !self.keyboard_input_allowed() {
                         return true;
                     }
-                    self.dispatch_key_event(me, false);
+                    self.dispatch_key_event(me);
                     self.update_auto_disconnect_timer();
                 }
                 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -9723,7 +9752,7 @@ impl Connection {
         }
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(any(windows, target_os = "linux"))]
     fn release_pressed_modifiers(&mut self) {
         for modifier in self.pressed_modifiers.iter() {
             rdev::simulate(&rdev::EventType::KeyRelease(*modifier)).ok();
@@ -10523,7 +10552,7 @@ impl Drop for Connection {
             }
         }
         self.revoke_remote_input_authorization();
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        #[cfg(any(windows, target_os = "linux"))]
         self.release_pressed_modifiers();
 
         if let Some(s) = self.terminal_generic_service.as_ref() {
@@ -13588,6 +13617,27 @@ mod test {
             SessionAuthKind::OneTimePassword,
             false
         ));
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn keyboard_native_down_is_held_until_release_and_taps_do_not_latch() {
+        let key = rdev::Key::ControlLeft;
+        for mode in [KeyboardMode::Map, KeyboardMode::Translate] {
+            let mut held = HashSet::new();
+            let mut event = KeyEvent::new();
+            event.mode = mode.into();
+            event.set_chr(platform_keycode_from_rdev_key(key).unwrap());
+            event.down = true;
+            assert!(!Connection::track_modifier(&mut held, &event));
+            assert!(held.contains(&key));
+            event.down = false;
+            Connection::track_modifier(&mut held, &event);
+            assert!(held.is_empty());
+            event.press = true;
+            Connection::track_modifier(&mut held, &event);
+            assert!(held.is_empty());
+        }
     }
 
     #[test]
