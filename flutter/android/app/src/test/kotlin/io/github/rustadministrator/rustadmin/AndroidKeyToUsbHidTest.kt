@@ -83,6 +83,45 @@ class AndroidKeyToUsbHidTest {
     }
 
     @Test
+    fun imeSymbolKeysWithoutHidIdentityGoAsText() {
+        val router = AndroidPhysicalKeyRouter()
+        // Gboard sends these to a field that takes no text; they have no USB HID key.
+        for ((keyCode, char) in listOf(
+            KeyEvent.KEYCODE_AT to '@',
+            KeyEvent.KEYCODE_POUND to '#',
+            KeyEvent.KEYCODE_PLUS to '+',
+            KeyEvent.KEYCODE_STAR to '*',
+        )) {
+            assertEquals(
+                listOf(RemoteKeyboardEvent.CommittedText(char.toString(), AndroidKeyboardOrigin.IME)),
+                router.route(KeyEvent.ACTION_DOWN, keyCode, 0,
+                    origin = AndroidKeyboardOrigin.IME, unicodeCodePoint = char.code),
+            )
+            // The release is consumed, not sent again.
+            assertEquals(
+                emptyList<RemoteKeyboardEvent>(),
+                router.route(KeyEvent.ACTION_UP, keyCode, 0,
+                    origin = AndroidKeyboardOrigin.IME, unicodeCodePoint = char.code),
+            )
+        }
+        // A repeat batch sends the character that many times; out of bounds is refused.
+        assertEquals(
+            listOf(RemoteKeyboardEvent.CommittedText("@@@")),
+            router.route(KeyEvent.ACTION_MULTIPLE, KeyEvent.KEYCODE_AT, 0, 3,
+                unicodeCodePoint = '@'.code),
+        )
+        assertEquals(
+            listOf(RemoteKeyboardEvent.Rejected(AndroidInputRejection.PRESS_COUNT)),
+            router.route(KeyEvent.ACTION_MULTIPLE, KeyEvent.KEYCODE_AT, 0, 65,
+                unicodeCodePoint = '@'.code),
+        )
+        // A key without a character, or a dead key (the accent flag), goes on as before.
+        assertNull(router.route(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_UP, 0))
+        assertNull(router.route(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_AT, 0,
+            unicodeCodePoint = 0x80000000.toInt() or 0x60))
+    }
+
+    @Test
     fun actionMultipleReportsOneBoundedPressBatchNotHeldRepeats() {
         val router = AndroidPhysicalKeyRouter()
         for (count in listOf(1, 3, 64)) {
