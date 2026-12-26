@@ -14,7 +14,7 @@ use hbb_common::{
     log,
     message_proto::{DisplayInfo, Resolution, WindowsSession},
     sleep,
-    sysinfo::{Pid, PidExt, ProcessExt, System, SystemExt},
+    sysinfo::{PidExt, ProcessExt, System, SystemExt},
     timeout, tokio,
 };
 use std::{
@@ -108,6 +108,7 @@ pub use super::windows_desktop::{
 };
 
 mod acl;
+pub(crate) mod upgrade;
 pub(crate) use acl::current_process_user_sid_string;
 pub use acl::{
     grant_user_capture_helper_shmem_file_access, set_path_permission,
@@ -1932,7 +1933,7 @@ fn get_install_info_with_subkey(subkey: String) -> (String, String, String, Stri
 
 pub fn copy_raw_cmd(src_raw: &str, _raw: &str, _path: &str) -> ResultType<String> {
     let main_raw = format!(
-        "XCOPY \"{}\" \"{}\" /Y /E /H /C /I /K /R /Z",
+        "XCOPY \"{}\" \"{}\" /Y /E /H /I /K /R /Z || exit /b 1",
         PathBuf::from(src_raw)
             .parent()
             .ok_or(anyhow!("Can't get parent directory of {src_raw}"))?
@@ -1948,43 +1949,11 @@ pub fn copy_exe_cmd(src_exe: &str, exe: &str, path: &str) -> ResultType<String> 
     Ok(format!(
         "
         {main_exe}
-        copy /Y \"{ORIGIN_PROCESS_EXE}\" \"{path}\\{broker_exe}\"
+        copy /Y \"{ORIGIN_PROCESS_EXE}\" \"{path}\\{broker_exe}\" || exit /b 1
         ",
         ORIGIN_PROCESS_EXE = win_topmost_window::ORIGIN_PROCESS_EXE,
         broker_exe = win_topmost_window::INJECTED_PROCESS_EXE,
     ))
-}
-
-#[inline]
-pub fn rename_exe_cmd(src_exe: &str, path: &str) -> ResultType<String> {
-    let src_exe_filename = PathBuf::from(src_exe)
-        .file_name()
-        .ok_or(anyhow!("Can't get file name of {src_exe}"))?
-        .to_string_lossy()
-        .to_string();
-    let app_name = crate::get_app_name().to_lowercase();
-    if src_exe_filename.to_lowercase() == format!("{app_name}.exe") {
-        Ok("".to_owned())
-    } else {
-        Ok(format!(
-            "
-        move /Y \"{path}\\{src_exe_filename}\" \"{path}\\{app_name}.exe\"
-        ",
-        ))
-    }
-}
-
-#[inline]
-pub fn remove_meta_toml_cmd(is_msi: bool, path: &str) -> String {
-    if is_msi && crate::is_custom_client() {
-        format!(
-            "
-        del /F /Q \"{path}\\meta.toml\"
-        ",
-        )
-    } else {
-        "".to_owned()
-    }
 }
 
 fn get_after_install(
@@ -2350,7 +2319,7 @@ fn write_cmds(cmds: String, ext: &str, tip: &str) -> ResultType<std::path::PathB
     let mut file = std::fs::File::create(&tmp)?;
     if ext == "bat" {
         let tmp2 = get_undone_file(&tmp)?;
-        std::fs::File::create(&tmp2).ok();
+        std::fs::File::create(&tmp2)?;
         cmds = format!(
             "
 {cmds}
@@ -2403,10 +2372,12 @@ fn run_cmds(cmds: String, show: bool, tip: &str) -> ResultType<()> {
     if !show {
         allow_err!(std::fs::remove_file(tmp));
     }
-    let _ = res?;
-    if tmp2.exists() {
-        allow_err!(std::fs::remove_file(tmp2));
-        bail!("{} failed", tip);
+    let status = res?;
+    if tmp2.exists() || (tip == "install" && !status.success()) {
+        if tmp2.exists() {
+            allow_err!(std::fs::remove_file(tmp2));
+        }
+        bail!("{tip} failed ({status})");
     }
     Ok(())
 }
@@ -3166,33 +3137,35 @@ pub fn is_process_running_as_system(process_id: DWORD) -> ResultType<bool> {
 }
 
 pub fn get_process_executable_path(process_id: DWORD) -> ResultType<PathBuf> {
-    const PROCESS_IMAGE_PATH_BUFFER_LEN: usize = 32 * 1024;
     unsafe {
         let process = WinOpenProcess(WIN_PROCESS_QUERY_LIMITED_INFORMATION, false, process_id)
             .map_err(|e| anyhow!("Failed to open process {}: {}", process_id, e))?;
-
-        let result = (|| -> ResultType<PathBuf> {
-            let mut buffer = vec![0u16; PROCESS_IMAGE_PATH_BUFFER_LEN];
-            let mut length = PROCESS_IMAGE_PATH_BUFFER_LEN as u32;
-            WinQueryFullProcessImageNameW(
-                process,
-                windows::Win32::System::Threading::PROCESS_NAME_FORMAT(0),
-                windows::core::PWSTR(buffer.as_mut_ptr()),
-                &mut length,
-            )
-            .map_err(|e| anyhow!("Failed to query process {} image path: {}", process_id, e))?;
-            if length == 0 {
-                bail!(
-                    "Failed to query process {} image path: empty result",
-                    process_id
-                );
-            }
-            buffer.truncate(length as usize);
-            Ok(PathBuf::from(OsString::from_wide(&buffer)))
-        })();
-
+        let result = process_image_path(process, process_id);
         let _ = WinCloseHandle(process);
         result
+    }
+}
+
+fn process_image_path(process: WinHANDLE, process_id: DWORD) -> ResultType<PathBuf> {
+    const PROCESS_IMAGE_PATH_BUFFER_LEN: usize = 32 * 1024;
+    unsafe {
+        let mut buffer = vec![0u16; PROCESS_IMAGE_PATH_BUFFER_LEN];
+        let mut length = PROCESS_IMAGE_PATH_BUFFER_LEN as u32;
+        WinQueryFullProcessImageNameW(
+            process,
+            windows::Win32::System::Threading::PROCESS_NAME_FORMAT(0),
+            windows::core::PWSTR(buffer.as_mut_ptr()),
+            &mut length,
+        )
+        .map_err(|e| anyhow!("Failed to query process {} image path: {}", process_id, e))?;
+        if length == 0 {
+            bail!(
+                "Failed to query process {} image path: empty result",
+                process_id
+            );
+        }
+        buffer.truncate(length as usize);
+        Ok(PathBuf::from(OsString::from_wide(&buffer)))
     }
 }
 
@@ -3835,264 +3808,81 @@ pub fn upgrade_me(debug: bool) -> ResultType<()> {
 }
 
 fn update_me_inner(debug: bool, restore_previous_sessions: bool) -> ResultType<()> {
-    let app_name = crate::get_app_name();
-    let src_exe = std::env::current_exe()?.to_string_lossy().to_string();
-    let (subkey, path, _, exe) = get_install_info();
-    let is_installed = std::fs::metadata(&exe).is_ok();
-    if !is_installed {
-        bail!("{} is not installed.", &app_name);
-    }
-    let source_is_installed = paths_equal(&src_exe, &exe);
-    if source_is_installed {
-        log::info!(
-            "Upgrade source is the installed executable; updating installation metadata without copying files"
-        );
-    }
-
-    let app_exe_name = &format!("{}.exe", &app_name);
-    // The Flutter upgrade window can receive synthesized install arguments, so its
-    // OS command line may look like a normal main window. Never terminate this process.
-    let current_pid = Pid::from_u32(get_current_pid());
-    let main_window_pids =
-        crate::platform::get_pids_of_process_with_args::<_, &str>(&app_exe_name, &[])
+    let (_, _, _, exe) = get_install_info();
+    let app_exe_name = format!("{}.exe", crate::get_app_name());
+    let sessions = |args: &[&str]| {
+        crate::platform::get_pids_of_process_with_args(&app_exe_name, args)
             .into_iter()
-            .filter(|pid| *pid != current_pid)
-            .collect::<Vec<_>>();
-    let main_window_sessions = main_window_pids
-        .iter()
-        .map(|pid| get_session_id_of_process(pid.as_u32()))
-        .flatten()
-        .collect::<Vec<_>>();
-    // The upgrade path performs shutdown in the elevated batch below. Killing an
-    // already elevated UI here can fail before that batch gets a chance to run.
-    if restore_previous_sessions {
-        kill_process_by_pids(&app_exe_name, main_window_pids)?;
-    }
-    let tray_pids = crate::platform::get_pids_of_process_with_args(&app_exe_name, &["--tray"]);
-    let tray_sessions = tray_pids
-        .iter()
-        .map(|pid| get_session_id_of_process(pid.as_u32()))
-        .flatten()
-        .collect::<Vec<_>>();
-    if restore_previous_sessions {
-        kill_process_by_pids(&app_exe_name, tray_pids)?;
-    }
-    let service_state = get_service_state()?;
-    log::info!(
-        "Preparing Windows upgrade: service_installed={}, service_running={}",
-        service_state.installed,
-        service_state.running
-    );
-    let is_service_running = service_state.running;
-
-    let mut version_major = "0";
-    let mut version_minor = "0";
-    let mut version_build = "0";
-    let versions: Vec<&str> = crate::VERSION.split(".").collect();
-    if versions.len() > 0 {
-        version_major = versions[0];
-    }
-    if versions.len() > 1 {
-        version_minor = versions[1];
-    }
-    if versions.len() > 2 {
-        version_build = versions[2];
-    }
-    let version = crate::VERSION.replace("-", ".");
-    let size = get_directory_size_kb(&path);
-    let build_date = crate::BUILD_DATE;
-    // Use the icon in the previous installation directory if possible.
-    let display_icon = get_custom_icon("", &exe).unwrap_or(exe.to_string());
-
-    let is_msi = is_msi_installed().ok();
-
-    fn get_reg_cmd(
-        subkey: &str,
-        is_msi: Option<bool>,
-        display_icon: &str,
-        version: &str,
-        build_date: &str,
-        revision: &str,
-        version_major: &str,
-        version_minor: &str,
-        version_build: &str,
-        size: u64,
-    ) -> String {
-        let reg_display_icon = if is_msi.unwrap_or(false) {
-            "".to_string()
-        } else {
-            format!(
-                "reg add {} /f /v DisplayIcon /t REG_SZ /d \"{}\"",
-                subkey, display_icon
-            )
-        };
-        format!(
-            "
-{reg_display_icon}
-reg add {subkey} /f /v DisplayVersion /t REG_SZ /d \"{version}\"
-reg add {subkey} /f /v Version /t REG_SZ /d \"{version}\"
-reg add {subkey} /f /v BuildDate /t REG_SZ /d \"{build_date}\"
-reg add {subkey} /f /v RustAdminRevision /t REG_SZ /d \"{revision}\"
-reg add {subkey} /f /v VersionMajor /t REG_DWORD /d {version_major}
-reg add {subkey} /f /v VersionMinor /t REG_DWORD /d {version_minor}
-reg add {subkey} /f /v VersionBuild /t REG_DWORD /d {version_build}
-reg add {subkey} /f /v EstimatedSize /t REG_DWORD /d {size}
-        "
-        )
-    }
-
-    let reg_cmd = {
-        let reg_cmd_main = get_reg_cmd(
-            &subkey,
-            is_msi,
-            &display_icon,
-            &version,
-            &build_date,
-            crate::RUSTADMIN_REVISION,
-            &version_major,
-            &version_minor,
-            &version_build,
-            size,
-        );
-        let reg_cmd_msi = if let Some(reg_msi_key) = get_reg_msi_key(&subkey, is_msi) {
-            get_reg_cmd(
-                &reg_msi_key,
-                is_msi,
-                &display_icon,
-                &version,
-                &build_date,
-                crate::RUSTADMIN_REVISION,
-                &version_major,
-                &version_minor,
-                &version_build,
-                size,
-            )
-        } else {
-            "".to_owned()
-        };
-        format!("{}{}", reg_cmd_main, reg_cmd_msi)
+            .map(|pid| pid.as_u32())
+            .filter(|&pid| pid != get_current_pid())
+            .filter(|&pid| {
+                get_process_executable_path(pid)
+                    .is_ok_and(|path| paths_equal(&path.to_string_lossy(), &exe))
+            })
+            .filter_map(get_session_id_of_process)
+            .collect::<Vec<_>>()
     };
-
-    let filter = format!(" /FI \"PID ne {}\"", get_current_pid());
-    let restore_service_cmd = if is_service_running {
-        format!("sc start {}", &app_name)
+    let (tray_sessions, main_window_sessions) = if restore_previous_sessions {
+        (sessions(&["--tray"]), sessions(&[]))
     } else {
-        "".to_owned()
+        (Vec::new(), Vec::new())
     };
 
-    // No need to check the install option here, `is_rd_printer_installed` rarely fails.
-    let is_printer_installed = remote_printer::is_rd_printer_installed(&app_name).unwrap_or(false);
-    // Do nothing if the printer is not installed or failed to query if the printer is installed.
-    let (uninstall_printer_cmd, install_printer_cmd) = if is_printer_installed {
-        (
-            format!("\"{}\" --uninstall-remote-printer", &src_exe),
-            format!("\"{}\" --install-remote-printer", &src_exe),
-        )
-    } else {
-        ("".to_owned(), "".to_owned())
-    };
+    upgrade::run(debug)?;
 
-    // We do not try to remove all files in the old version.
-    // Because I don't know whether additional files will be installed here after installation, such as drivers.
-    // Just copy files to the installation directory works fine.
-    //if exist \"{path}\" rd /s /q \"{path}\"
-    // md \"{path}\"
-    //
-    // We need `taskkill` because:
-    // 1. There may be some other processes like `rustdesk --connect` are running.
-    // 2. Sometimes, the main window and the tray icon are showing
-    // while I cannot find them by `tasklist` or the methods above.
-    // There's should be 4 processes running: service, server, tray and main window.
-    // But only 2 processes are shown in the tasklist.
-    let cmds = format!(
-        "
-chcp 65001
-sc stop {app_name}
-taskkill /F /IM {app_name}.exe{filter}
-{reg_cmd}
-{copy_exe}
-{rename_exe}
-{remove_meta_toml}
-{restore_service_cmd}
-{uninstall_printer_cmd}
-{install_printer_cmd}
-{sleep}
-    ",
-        app_name = app_name,
-        copy_exe = if source_is_installed {
-            "".to_owned()
+    if restore_previous_sessions {
+        let is_root = is_root();
+        if tray_sessions.is_empty() {
+            log::info!("No tray process found.");
         } else {
-            copy_exe_cmd(&src_exe, &exe, &path)?
-        },
-        rename_exe = if source_is_installed {
-            "".to_owned()
-        } else {
-            rename_exe_cmd(&src_exe, &path)?
-        },
-        remove_meta_toml = remove_meta_toml_cmd(is_msi.unwrap_or(true), &path),
-        sleep = if debug { "timeout 300" } else { "" },
-    );
-
-    let _restore_session_guard = crate::common::SimpleCallOnReturn {
-        b: restore_previous_sessions,
-        f: Box::new(move || {
-            let is_root = is_root();
-            if tray_sessions.is_empty() {
-                log::info!("No tray process found.");
-            } else {
-                log::info!(
-                    "Try to restore the tray process..., sessions: {:?}",
-                    &tray_sessions
-                );
-                // When not running as root, only spawn once since run_exe_direct
-                // doesn't target specific sessions.
-                let mut spawned_non_root_tray = false;
-                for s in tray_sessions.clone().into_iter() {
-                    if s != 0 {
-                        // We need to check if is_root here because if `update_me()` is called from
-                        // the main window running with administrator permission,
-                        // `run_exe_in_session()` will fail with error 1314 ("A required privilege is
-                        // not held by the client").
-                        //
-                        // This issue primarily affects the MSI-installed version running in Administrator
-                        // session during testing, but we check permissions here to be safe.
-                        if is_root {
-                            allow_err!(run_exe_in_session(&exe, vec!["--tray"], s, true));
-                        } else if !spawned_non_root_tray {
-                            // Only spawn once for non-root since run_exe_direct doesn't take session parameter
-                            allow_err!(run_exe_direct(&exe, vec!["--tray"], false));
-                            spawned_non_root_tray = true;
-                        }
+            log::info!(
+                "Try to restore the tray process..., sessions: {:?}",
+                &tray_sessions
+            );
+            // When not running as root, only spawn once since run_exe_direct
+            // doesn't target specific sessions.
+            let mut spawned_non_root_tray = false;
+            for s in tray_sessions {
+                if s != 0 {
+                    // We need to check if is_root here because if `update_me()` is called from
+                    // the main window running with administrator permission,
+                    // `run_exe_in_session()` will fail with error 1314 ("A required privilege is
+                    // not held by the client").
+                    //
+                    // This issue primarily affects the MSI-installed version running in Administrator
+                    // session during testing, but we check permissions here to be safe.
+                    if is_root {
+                        allow_err!(run_exe_in_session(&exe, vec!["--tray"], s, true));
+                    } else if !spawned_non_root_tray {
+                        // Only spawn once for non-root since run_exe_direct doesn't take session parameter
+                        allow_err!(run_exe_direct(&exe, vec!["--tray"], false));
+                        spawned_non_root_tray = true;
                     }
                 }
             }
-            if main_window_sessions.is_empty() {
-                log::info!("No main window process found.");
-            } else {
-                log::info!("Try to restore the main window process...");
-                std::thread::sleep(std::time::Duration::from_millis(2000));
-                // When not running as root, only spawn once since run_exe_direct
-                // doesn't target specific sessions.
-                let mut spawned_non_root_main = false;
-                for s in main_window_sessions.clone().into_iter() {
-                    if s != 0 {
-                        if is_root {
-                            allow_err!(run_exe_in_session(&exe, vec![], s, true));
-                        } else if !spawned_non_root_main {
-                            // Only spawn once for non-root since run_exe_direct doesn't take session parameter
-                            allow_err!(run_exe_direct(&exe, vec![], false));
-                            spawned_non_root_main = true;
-                        }
+        }
+        if main_window_sessions.is_empty() {
+            log::info!("No main window process found.");
+        } else {
+            log::info!("Try to restore the main window process...");
+            std::thread::sleep(std::time::Duration::from_millis(2000));
+            // When not running as root, only spawn once since run_exe_direct
+            // doesn't target specific sessions.
+            let mut spawned_non_root_main = false;
+            for s in main_window_sessions {
+                if s != 0 {
+                    if is_root {
+                        allow_err!(run_exe_in_session(&exe, vec![], s, true));
+                    } else if !spawned_non_root_main {
+                        // Only spawn once for non-root since run_exe_direct doesn't take session parameter
+                        allow_err!(run_exe_direct(&exe, vec![], false));
+                        spawned_non_root_main = true;
                     }
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        }),
-    };
-
-    run_cmds(cmds, debug, "update")?;
-
-    std::thread::sleep(std::time::Duration::from_millis(2000));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     log::info!("Update completed.");
 
     Ok(())
@@ -4126,27 +3916,6 @@ fn get_reg_msi_key(subkey: &str, is_msi: Option<bool>) -> Option<String> {
     let reg_msi_key = format!("{}{}", &subkey[..=pos], product_code);
 
     Some(reg_msi_key)
-}
-
-// Double confirm the process name
-fn kill_process_by_pids(name: &str, pids: Vec<Pid>) -> ResultType<()> {
-    let name = name.to_lowercase();
-    let s = System::new_all();
-    // No need to check all names of `pids` first, and kill them then.
-    // It's rare case that they're not matched.
-    for pid in pids {
-        if let Some(process) = s.process(pid) {
-            if process.name().to_lowercase() != name {
-                bail!("Failed to kill the process, the names are mismatched.");
-            }
-            if !process.kill() {
-                bail!("Failed to kill the process");
-            }
-        } else {
-            bail!("Failed to kill the process, the pid is not found");
-        }
-    }
-    Ok(())
 }
 
 pub fn handle_custom_client_staging_dir_before_update(

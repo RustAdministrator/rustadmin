@@ -90,7 +90,11 @@ class _TerminalPageState extends State<TerminalPage>
     // Initialize terminal connection
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+          .showLoading(
+            translate('Connecting...'),
+            onCancel: closeConnection,
+            mobilePresentation: true,
+          );
 
       if (_showTerminalExtraKeys) {
         _updateKeyboardHeight();

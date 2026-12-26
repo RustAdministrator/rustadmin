@@ -30,6 +30,7 @@ import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/hidden_frames.dart';
 import 'package:flutter_hbb/models/native_rgba.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/plugin/manager.dart';
 import 'package:flutter_hbb/plugin/widgets/desc_ui.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
@@ -374,6 +375,7 @@ class FfiModel with ChangeNotifier {
     cachedPeerData.streamType = streamType;
     _secure = secure;
     _direct = direct;
+    if (parent.target?.connType == ConnType.fileTransfer) return;
     try {
       var connectionType = ConnectionTypeState.find(peerId);
       connectionType.setSecure(secure);
@@ -575,7 +577,9 @@ class FfiModel with ChangeNotifier {
     } else if (event is VoiceCallClosedSessionEvent) {
       parent.target?.chatModel.onVoiceCallClosed(event.reason);
     } else if (event is FingerprintSessionEvent) {
-      FingerprintState.find(peerId).value = event.fingerprint;
+      if (parent.target?.connType != ConnType.fileTransfer) {
+        FingerprintState.find(peerId).value = event.fingerprint;
+      }
     } else if (event is RecordStatusSessionEvent) {
       if (desktopType == DesktopType.remote ||
           desktopType == DesktopType.viewCamera ||
@@ -1167,10 +1171,13 @@ class FfiModel with ChangeNotifier {
           color: Theme.of(context).scaffoldBackgroundColor,
           child: Center(
             child: CustomAlertDialog(
+              mobilePresentation: useMobileModalDesign,
+              mobileDecision: true,
+              mobileDestructive: true,
               title: null,
               content: msgboxContent(type, title, text),
               actions: [
-                dialogButton('Disconnect', onPressed: closeConnection),
+                dialogButton('Disconnect', onPressed: dialogManager.closeSession),
               ],
             ),
           ),
@@ -1194,7 +1201,7 @@ class FfiModel with ChangeNotifier {
             approved: false,
           );
         }
-        closeConnection();
+        dialogManager.closeSession();
       }();
     }
 
@@ -1311,7 +1318,7 @@ class FfiModel with ChangeNotifier {
           () async {
             await bind.sessionConfirmDirectTrust(
                 sessionId: sessionId, approved: false);
-            closeConnection();
+            dialogManager.closeSession();
             close();
           }();
         }
@@ -1359,6 +1366,7 @@ class FfiModel with ChangeNotifier {
         }
 
         return CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           preferredContentWidth: credentialDialogWidth(context),
           title: Text(translate('Trust this device')),
           content: Column(
@@ -1451,7 +1459,7 @@ class FfiModel with ChangeNotifier {
               passphrase: '',
               approved: false,
             );
-            closeConnection();
+            dialogManager.closeSession();
             close();
           }();
         }
@@ -1506,6 +1514,7 @@ class FfiModel with ChangeNotifier {
         }
 
         return CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           preferredContentWidth: credentialDialogWidth(context),
           title: Text(translate(direct
               ? 'Pairing passphrase required'
@@ -1571,7 +1580,7 @@ class FfiModel with ChangeNotifier {
       tag: '$sessionId-peer-identity-changed',
       (setState, close, context) {
         void onClose() {
-          closeConnection();
+          dialogManager.closeSession();
           close();
         }
 
@@ -1592,6 +1601,7 @@ class FfiModel with ChangeNotifier {
         }
 
         return CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           title: Text(translate('Peer identity changed')),
           content: SelectionArea(
             child: Column(
@@ -1682,7 +1692,7 @@ class FfiModel with ChangeNotifier {
     if (showNoteEdit) {
       await showConnEndAuditDialogCloseCanceled(
           ffi: parent.target!, type: type, title: title, text: text);
-      closeConnection();
+      dialogManager.closeSession();
     } else {
       VoidCallback? onSubmit;
       if (noteAllowed && hasRetry) {
@@ -1691,7 +1701,7 @@ class FfiModel with ChangeNotifier {
           reconnectController.stop();
           await showConnEndAuditDialogCloseCanceled(
               ffi: ffi, type: type, title: title, text: text);
-          closeConnection();
+          dialogManager.closeSession();
         };
       }
       msgBox(sessionId, type, title, text, link, dialogManager,
@@ -1720,10 +1730,14 @@ class FfiModel with ChangeNotifier {
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     ffi.dialogManager.dismissAll();
-    ffi.dialogManager.showLoading(translate('Connecting...'), onCancel: () {
-      reconnectController.stop();
-      closeConnection();
-    });
+    ffi.dialogManager.showLoading(
+      translate('Connecting...'),
+      onCancel: () {
+        reconnectController.stop();
+        ffi.dialogManager.closeSession();
+      },
+      mobilePresentation: useMobileModalDesign,
+    );
   }
 
   Future<void> showRelayHintDialog(
@@ -1746,13 +1760,13 @@ class FfiModel with ChangeNotifier {
           ffi: parent.target!, type: type, title: title, text: text2)) {
         return;
       }
-      closeConnection();
+      dialogManager.closeSession();
       return;
     }
 
     dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {
       onClose() {
-        closeConnection();
+        dialogManager.closeSession();
         close();
       }
 
@@ -1760,6 +1774,8 @@ class FfiModel with ChangeNotifier {
           ElevatedButton.styleFrom(backgroundColor: Colors.green[700]);
 
       return CustomAlertDialog(
+        mobilePresentation: useMobileModalDesign,
+        mobileDecision: true,
         title: null,
         content: msgboxContent(type, title, text2),
         actions: [
@@ -1784,7 +1800,7 @@ class FfiModel with ChangeNotifier {
   void showConnectedWaitingForImage(OverlayDialogManager dialogManager,
       SessionID sessionId, String type, String title, String text) {
     onClose() {
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     if (waitForFirstImage.isFalse) return;
@@ -1793,6 +1809,7 @@ class FfiModel with ChangeNotifier {
     waitForImageTimer?.cancel();
     dialogManager.show(
       (setState, close, context) => CustomAlertDialog(
+          mobilePresentation: useMobileModalDesign,
           title: null,
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             SelectionArea(child: msgboxContent(type, title, text)),
@@ -1993,13 +2010,15 @@ class FfiModel with ChangeNotifier {
       _pi.currentDisplay = currentDisplay;
     }
 
-    try {
-      CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
-    } catch (e) {
-      //
+    final connType = parent.target?.connType;
+    if (connType != ConnType.fileTransfer) {
+      try {
+        CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
+      } catch (e) {
+        //
+      }
     }
 
-    final connType = parent.target?.connType;
     if (isPeerAndroid) {
       _touchMode = true;
     } else {
@@ -2086,9 +2105,11 @@ class FfiModel with ChangeNotifier {
     }
 
     _pi.isSet.value = true;
-    stateGlobal.resetLastResolutionGroupValues(peerId);
+    if (connType != ConnType.fileTransfer) {
+      stateGlobal.resetLastResolutionGroupValues(peerId);
+    }
 
-    if (isDesktop || isWebDesktop) {
+    if ((isDesktop || isWebDesktop) && connType != ConnType.fileTransfer) {
       // checkDesktopKeyboardMode may change the keyboard mode if the current
       // mode is not supported. Re-sync InputModel.keyboardMode afterwards.
       // Note: updateKeyboardMode() is a no-op on mobile (early-returns).

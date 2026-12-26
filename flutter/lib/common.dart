@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -38,6 +39,7 @@ import 'mobile/pages/remote_page.dart';
 import 'mobile/pages/view_camera_page.dart';
 import 'mobile/pages/terminal_page.dart';
 import 'mobile/android_vpn_controller.dart';
+import 'mobile/widgets/mobile_modal.dart';
 import 'desktop/pages/remote_page.dart' as desktop_remote;
 import 'desktop/pages/file_manager_page.dart' as desktop_file_manager;
 import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
@@ -953,6 +955,7 @@ class PreAuthRemoteDesktopManager {
     ffi.dialogManager.showLoading(
       translate('Connecting...'),
       onCancel: () => closeIfPending(id: id),
+      mobilePresentation: useMobileModalDesign,
     );
     ffi.start(
       id,
@@ -1052,6 +1055,15 @@ class OverlayKeyState {
 }
 
 class OverlayDialogManager {
+  // Login and error callbacks may finish after the user switched tabs.
+  String? sessionTabKey;
+
+  void closeSession() => closeConnection(id: sessionTabKey);
+
+  // The interceptor registry is global, while dialog tags are local to a page.
+  String _interceptorName(String tag) =>
+      sessionTabKey == null ? tag : '$sessionTabKey:$tag';
+
   final Map<String, Dialog> _dialogs = {};
   var _overlayKeyState = OverlayKeyState();
   int _tagCount = 0;
@@ -1080,7 +1092,7 @@ class OverlayDialogManager {
   void dismissAll() {
     _dialogs.forEach((key, value) {
       value.complete(null);
-      BackButtonInterceptor.removeByName(key);
+      BackButtonInterceptor.removeByName(_interceptorName(key));
     });
     _dialogs.clear();
   }
@@ -1088,7 +1100,7 @@ class OverlayDialogManager {
   void dismissByTag(String tag) {
     _dialogs[tag]?.complete(null);
     _dialogs.remove(tag);
-    BackButtonInterceptor.removeByName(tag);
+    BackButtonInterceptor.removeByName(_interceptorName(tag));
   }
 
   bool hasDialog(String tag) {
@@ -1100,7 +1112,8 @@ class OverlayDialogManager {
       bool backDismiss = false,
       String? tag,
       bool useAnimation = true,
-      bool forceGlobal = false}) {
+      bool forceGlobal = false,
+      T? backResult}) {
     final overlayState =
         forceGlobal ? globalKey.currentState?.overlay : _overlayKeyState.state;
 
@@ -1127,7 +1140,7 @@ class OverlayDialogManager {
       } catch (e) {
         debugPrint("Dialog complete catch error: $e");
       }
-      BackButtonInterceptor.removeByName(dialogTag);
+      BackButtonInterceptor.removeByName(_interceptorName(dialogTag));
     }
 
     dialog.entry = OverlayEntry(builder: (context) {
@@ -1153,10 +1166,10 @@ class OverlayDialogManager {
     overlayState.insert(dialog.entry!);
     BackButtonInterceptor.add((stopDefaultButtonEvent, routeInfo) {
       if (backDismiss) {
-        close();
+        close(backResult);
       }
       return true;
-    }, name: dialogTag);
+    }, name: _interceptorName(dialogTag));
     return dialog.completer.future;
   }
 
@@ -1164,7 +1177,8 @@ class OverlayDialogManager {
       {bool clickMaskDismiss = false,
       bool showCancel = true,
       VoidCallback? onCancel,
-      String? tag}) {
+      String? tag,
+      bool mobilePresentation = false}) {
     if (tag == null) {
       tag = _tagCount.toString();
       _tagCount++;
@@ -1178,6 +1192,7 @@ class OverlayDialogManager {
       }
 
       return CustomAlertDialog(
+        mobilePresentation: mobilePresentation,
         content: Container(
             constraints: const BoxConstraints(maxWidth: 240),
             child: Column(
@@ -1343,6 +1358,9 @@ class CustomAlertDialog extends StatelessWidget {
       this.contentBoxConstraints = const BoxConstraints(maxWidth: 500),
       this.preferredContentWidth,
       this.scrollable = true,
+      this.mobilePresentation = false,
+      this.mobileDecision = false,
+      this.mobileDestructive = false,
       this.onSubmit,
       this.onCancel})
       : super(key: key);
@@ -1355,13 +1373,147 @@ class CustomAlertDialog extends StatelessWidget {
   final BoxConstraints contentBoxConstraints;
   final double? preferredContentWidth;
   final bool scrollable;
+  final bool mobilePresentation;
+  final bool mobileDecision;
+  final bool mobileDestructive;
   final Function()? onSubmit;
   final Function()? onCancel;
+
+  List<Widget>? _cupertinoActions() {
+    final sourceActions = actions;
+    if (!mobileDecision || sourceActions == null || sourceActions.isEmpty) {
+      return null;
+    }
+    final buttons = <ButtonStyleButton>[];
+    for (final action in sourceActions) {
+      if (action is! ButtonStyleButton ||
+          action.autofocus ||
+          action.focusNode != null ||
+          action.onLongPress != null ||
+          action.onHover != null ||
+          action.onFocusChange != null) {
+        return null;
+      }
+      buttons.add(action);
+    }
+    return [
+      for (var index = 0; index < buttons.length; index++)
+        CupertinoDialogAction(
+          key: buttons[index].key,
+          onPressed: buttons[index].onPressed,
+          isDefaultAction: index == buttons.length - 1 && !mobileDestructive,
+          isDestructiveAction:
+              mobileDestructive && index == buttons.length - 1,
+          child: buttons[index].child ?? const SizedBox.shrink(),
+        ),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
     bool tabTapped = false;
     if (isAndroid) gFFI.invokeMethod("enable_soft_keyboard", true);
+    final modern = mobilePresentation && useMobileModalDesign;
+    final ios = modern && mobileMenuUsesCupertino(context);
+    final cupertinoActions = ios ? _cupertinoActions() : null;
+
+    Widget buildAlert(List<Widget>? actions) {
+      final width = preferredContentWidth;
+      final message = content;
+      final mobileMessage =
+          modern && message is _MsgBoxDialogContent ? message : null;
+      final dialogTitle = mobileMessage == null
+          ? title
+          : Text(translate(mobileMessage.title));
+      final body = mobileMessage == null
+          ? content
+          : createDialogContent(_translateMsgboxText(mobileMessage.text));
+      final dialogContent = ConstrainedBox(
+        constraints: contentBoxConstraints,
+        child: width == null ? body : SizedBox(width: width, child: body),
+      );
+      if (cupertinoActions != null) {
+        return CupertinoAlertDialog(
+          title: dialogTitle,
+          content: dialogContent,
+          actions: cupertinoActions,
+        );
+      }
+      return AlertDialog(
+          shape: modern
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: BorderSide.none,
+                )
+              : null,
+          surfaceTintColor: modern
+              ? Colors.transparent
+              : null,
+          constraints: width != null
+              ? BoxConstraints.tightFor(width: width + 2 * MyTheme.dialogPadding)
+              : modern
+                  ? const BoxConstraints(minWidth: 280, maxWidth: 560)
+                  : null,
+          scrollable: scrollable,
+          title: modern && dialogTitle != null
+              ? Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                      mobileMenuInset, 20, mobileMenuInset, 0),
+                  child: dialogTitle,
+                )
+              : dialogTitle,
+          content: modern
+              ? Padding(
+                  padding: EdgeInsets.fromLTRB(mobileMenuInset,
+                      dialogTitle == null ? 20 : 12, mobileMenuInset, 8),
+                  child: dialogContent,
+                )
+              : dialogContent,
+          actions: actions,
+          actionsAlignment: modern && ios
+              ? MainAxisAlignment.center
+              : null,
+          titlePadding: modern
+              ? EdgeInsets.zero
+              : titlePadding ?? MyTheme.dialogTitlePadding(),
+          contentPadding: modern
+              ? EdgeInsets.zero
+              : MyTheme.dialogContentPadding(actions: this.actions is List),
+          actionsPadding: modern
+              ? const EdgeInsets.fromLTRB(20, 0, 20, 12)
+              : MyTheme.dialogActionsPadding(),
+          buttonPadding: modern
+              ? const EdgeInsets.symmetric(horizontal: 4)
+              : MyTheme.dialogButtonPadding);
+    }
+
+    final themedAlert = modern
+        ? MobileModalScope(
+            child: Builder(
+              builder: (context) {
+                final sourceActions = actions;
+                final colors = Theme.of(context).colorScheme;
+                final flatActionsTheme = TextButtonThemeData(
+                  style: TextButton.styleFrom(
+                    backgroundColor: Colors.transparent,
+                    foregroundColor: colors.primary,
+                    minimumSize: const Size(0, 48),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: const RoundedRectangleBorder(
+                      borderRadius: BorderRadius.zero,
+                    ),
+                  ),
+                );
+                return Theme(
+                  data: Theme.of(context).copyWith(
+                    textButtonTheme: flatActionsTheme,
+                  ),
+                  child: buildAlert(sourceActions),
+                );
+              },
+            ),
+          )
+        : buildAlert(actions);
 
     return FocusScope(
       autofocus: true,
@@ -1386,25 +1538,7 @@ class CustomAlertDialog extends StatelessWidget {
         }
         return KeyEventResult.ignored;
       },
-      child: AlertDialog(
-          constraints: preferredContentWidth == null
-              ? null
-              : BoxConstraints.tightFor(
-                  width: preferredContentWidth! + 2 * MyTheme.dialogPadding),
-          scrollable: scrollable,
-          title: title,
-          content: ConstrainedBox(
-            constraints: contentBoxConstraints,
-            child: preferredContentWidth == null
-                ? content
-                : SizedBox(width: preferredContentWidth, child: content),
-          ),
-          actions: actions,
-          titlePadding: titlePadding ?? MyTheme.dialogTitlePadding(),
-          contentPadding:
-              MyTheme.dialogContentPadding(actions: actions is List),
-          actionsPadding: MyTheme.dialogActionsPadding(),
-          buttonPadding: MyTheme.dialogButtonPadding),
+      child: themedAlert,
     );
   }
 }
@@ -1453,6 +1587,23 @@ Widget createDialogContent(String text) {
   );
 }
 
+String _translateMsgboxText(String text) {
+  if (text.indexOf('Failed') == 0 && text.indexOf(': ') > 0) {
+    final words = text.split(': ');
+    for (var i = 0; i < words.length; ++i) {
+      words[i] = translate(words[i]);
+    }
+    return words.join(': ');
+  }
+
+  final words = text.split(' ');
+  if (words.length > 1 && words[0].endsWith('_tip')) {
+    final rest = text.substring(words[0].length + 1);
+    return '${translate(words[0])} ${translate(rest)}';
+  }
+  return translate(text);
+}
+
 void msgBox(SessionID sessionId, String type, String title, String text,
     String link, OverlayDialogManager dialogManager,
     {bool? hasCancel,
@@ -1470,7 +1621,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     } else {
       // https://github.com/rustdesk/rustdesk/blob/5e9a31340b899822090a3731769ae79c6bf5f3e5/src/ui/common.tis#L263
       if (!type.contains("custom") && desktopType != DesktopType.portForward) {
-        closeConnection();
+        dialogManager.closeSession();
       }
     }
   }
@@ -1536,13 +1687,19 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     buttons.insert(0, dialogButton('JumpLink', onPressed: jumplink));
   }
   dialogManager.show(
-    (setState, close, context) => CustomAlertDialog(
-      title: null,
-      content: SelectionArea(child: msgboxContent(type, title, text)),
-      actions: buttons,
-      onSubmit: hasOk ? submit : null,
-      onCancel: hasCancel == true ? cancel : null,
-    ),
+    (setState, close, context) {
+      final mobile = useMobileModalDesign;
+      return CustomAlertDialog(
+        mobilePresentation: mobile,
+        mobileDecision: mobile,
+        content: mobile
+            ? msgboxContent(type, title, text)
+            : SelectionArea(child: msgboxContent(type, title, text)),
+        actions: buttons,
+        onSubmit: hasOk ? submit : null,
+        onCancel: hasCancel == true ? cancel : null,
+      );
+    },
     tag: '$sessionId-$type-$title-$text-$link',
   );
 }
@@ -1586,44 +1743,41 @@ Widget msgboxIcon(String type) {
 }
 
 // title should be null
-Widget msgboxContent(String type, String title, String text) {
-  String translateText(String text) {
-    if (text.indexOf('Failed') == 0 && text.indexOf(': ') > 0) {
-      List<String> words = text.split(': ');
-      for (var i = 0; i < words.length; ++i) {
-        words[i] = translate(words[i]);
-      }
-      text = words.join(': ');
-    } else {
-      List<String> words = text.split(' ');
-      if (words.length > 1 && words[0].endsWith('_tip')) {
-        words[0] = translate(words[0]);
-        final rest = text.substring(words[0].length + 1);
-        text = '${words[0]} ${translate(rest)}';
-      } else {
-        text = translate(text);
-      }
-    }
-    return text;
-  }
+class _MsgBoxDialogContent extends StatelessWidget {
+  const _MsgBoxDialogContent({
+    required this.type,
+    required this.title,
+    required this.text,
+  });
 
-  return Row(
-    children: [
-      msgboxIcon(type),
-      Expanded(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              translate(title),
-              style: TextStyle(fontSize: 21),
-            ).marginOnly(bottom: 10),
-            createDialogContent(translateText(text)),
-          ],
+  final String type;
+  final String title;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        msgboxIcon(type),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                translate(title),
+                style: TextStyle(fontSize: 21),
+              ).marginOnly(bottom: 10),
+              createDialogContent(_translateMsgboxText(text)),
+            ],
+          ),
         ),
-      ),
-    ],
-  ).marginOnly(bottom: 12);
+      ],
+    ).marginOnly(bottom: 12);
+  }
+}
+
+Widget msgboxContent(String type, String title, String text) {
+  return _MsgBoxDialogContent(type: type, title: title, text: text);
 }
 
 void msgBoxCommon(OverlayDialogManager dialogManager, String title,
@@ -3157,6 +3311,7 @@ connect(BuildContext context, String id,
       translate('Checking peer availability and VPN'),
       showCancel: false,
       tag: loadingTag,
+      mobilePresentation: useMobileModalDesign,
     );
     final vpnResult = await AndroidVpnSessionCoordinator.instance.prepare(id);
     gFFI.dialogManager.dismissByTag(loadingTag);
@@ -3178,6 +3333,7 @@ connect(BuildContext context, String id,
         password: password,
         isSharedPassword: isSharedPassword,
         forceRelay: forceRelay,
+        connToken: connToken,
         focusOnOpen: resolvedFocus,
       );
     } else {

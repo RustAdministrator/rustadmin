@@ -1,0 +1,88 @@
+--- a/flutter_window.cc
++++ b/flutter_window.cc
+@@ -139,4 +139,6 @@
+   RECT frame;
+-  GetClientRect(window_handle, &frame);
++  if (!window_handle || !GetClientRect(window_handle, &frame)) {
++    return;
++  }
+   flutter::DartProject project(L"data");
+   project.set_dart_entrypoint_arguments({"multi_window", std::to_string(id), std::move(args)});
+@@ -145,9 +147,18 @@
+   // Ensure that basic setup of the controller was successful.
+   if (!flutter_controller_->engine() || !flutter_controller_->view()) {
+-    std::cerr << "Failed to setup FlutterViewController." << std::endl;
++    flutter_controller_.reset();
++    return;
+   }
+   auto view_handle = flutter_controller_->view()->GetNativeWindow();
++  if (!view_handle || !IsWindow(view_handle)) {
++    flutter_controller_.reset();
++    return;
++  }
+   SetParent(view_handle, window_handle);
+-  MoveWindow(view_handle, 0, 0, frame.right - frame.left, frame.bottom - frame.top, true);
++  if (GetParent(view_handle) != window_handle ||
++      !MoveWindow(view_handle, 0, 0, frame.right - frame.left, frame.bottom - frame.top, true)) {
++    flutter_controller_.reset();
++    return;
++  }
+-
++
+   RustDeskRegisterPlugins(flutter_controller_->engine());
+@@ -256,5 +267,7 @@
+     }
+     case WM_FONTCHANGE: {
+-      flutter_controller_->engine()->ReloadSystemFonts();
++      if (flutter_controller_) {
++        flutter_controller_->engine()->ReloadSystemFonts();
++      }
+       break;
+     }
+@@ -263,4 +276,6 @@
+       if (!destroyed_) {
+         destroyed_ = true;
++        SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
++        window_handle_ = nullptr;
+         // Give onDestroy callback to Flutter to close window gracefully
+         tryInvokeChannelOnDestroy();
+@@ -393,4 +408,5 @@
+ void FlutterWindow::EmitEvent(const char* eventName)
+ {
++    if (!window_channel_) return;
+     auto params = flutter::EncodableMap();
+     params.emplace(flutter::EncodableValue("eventName"), flutter::EncodableValue(eventName));
+--- a/multi_window_manager.cc
++++ b/multi_window_manager.cc
+@@ -56,7 +56,11 @@
+   g_next_id_++;
+   int64_t id = g_next_id_;
+-  auto parent_hwnd = windows_[0].get()->GetWindowHandle();
++  const auto main = windows_.find(0);
++  if (main == windows_.end() || !main->second) return -1;
++  auto parent_hwnd = main->second->GetWindowHandle();
++  if (!IsWindow(parent_hwnd)) return -1;
+   auto window = std::make_unique<FlutterWindow>(parent_hwnd ,id, std::move(args), shared_from_this());
+   auto channel = window->GetWindowChannel();
++  if (!channel) return -1;
+   channel->SetMethodCallHandler([this](int64_t from_window_id,
+                                        int64_t target_window_id,
+--- a/desktop_multi_window_plugin.cpp
++++ b/desktop_multi_window_plugin.cpp
+@@ -52,6 +52,14 @@
+     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+   if (method_call.method_name() == "createWindow") {
+-    auto args = std::get_if<std::string>(method_call.arguments());
+-    auto window_id = MultiWindowManager::Instance()->Create(*args);
++    const auto* args = std::get_if<std::string>(method_call.arguments());
++    if (!args) {
++      result->Error("invalid_arguments", "Expected a window argument string");
++      return;
++    }
++    const auto window_id = MultiWindowManager::Instance()->Create(*args);
++    if (window_id <= 0) {
++      result->Error("window_creation_failed", "Could not create the Flutter window");
++      return;
++    }
+     result->Success(flutter::EncodableValue(window_id));
+     return;

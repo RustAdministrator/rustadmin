@@ -150,15 +150,12 @@ class DesktopTabController {
     if (index < 0 || index > len - 1) return;
     final key = state.value.tabs[index].key;
     final currentSelected = state.value.selected;
-    int toIndex = 0;
-    if (index == len - 1) {
-      toIndex = max(0, currentSelected - 1);
-    } else if (index < len - 1 && index < currentSelected) {
-      toIndex = max(0, currentSelected - 1);
-    }
+    final toIndex = index > currentSelected
+        ? currentSelected
+        : max(0, currentSelected - 1);
     state.value.tabs.removeAt(index);
     state.value.scrollController.itemCount = state.value.tabs.length;
-    jumpTo(toIndex);
+    jumpTo(toIndex, callOnSelected: index == currentSelected);
     onRemoved?.call(index, key);
   }
 
@@ -172,6 +169,7 @@ class DesktopTabController {
       if (val != null) {
         val.selected = index;
         Future.delayed(Duration(milliseconds: 100), (() {
+          if (val.selected != index || index >= val.tabs.length) return;
           if (val.pageController.hasClients) {
             val.pageController.jumpToPage(index);
           }
@@ -586,13 +584,32 @@ class _DesktopTabState extends State<DesktopTab>
 
   List<Widget> _tabWidgets = [];
   Widget _buildPageView() {
+    if (tabType == DesktopTabType.main) {
+      // PageView can mount and discard an appended page before jumpToPage.
+      // Disposing a session closes its connection. Keep one subtree per tab
+      // until it is removed, even when tabs are replaced in the same frame.
+      return Obx(() {
+        final current = state.value;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            for (var i = 0; i < current.tabs.length; i++)
+              Visibility(
+                key: ObjectKey(current.tabs[i]),
+                visible: i == current.selected,
+                maintainState: true,
+                child: current.tabs[i].page,
+              ),
+          ],
+        );
+      });
+    }
     final child = Container(
         child: Obx(() => PageView(
             controller: state.value.pageController,
             physics: NeverScrollableScrollPhysics(),
             children: () {
-              if (DesktopTabType.cm == tabType) {
-                // Fix when adding a new tab still showing closed tabs with the same peer id, which would happen after the DesktopTab was stateful.
+              if (tabType == DesktopTabType.cm) {
                 return state.value.tabs.map((tab) {
                   return tab.page;
                 }).toList();

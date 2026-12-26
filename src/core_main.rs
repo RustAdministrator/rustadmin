@@ -255,6 +255,11 @@ pub fn core_main() -> Option<Vec<String>> {
         crate::platform::windows::apply_configured_process_priority(role);
     }
 
+    #[cfg(windows)]
+    if args.len() == 1 && args[0] == crate::platform::windows::upgrade::ARG {
+        crate::platform::windows::upgrade::worker();
+    }
+
     // linux uni (url) go here.
     #[cfg(all(target_os = "linux", feature = "flutter"))]
     if args.len() > 0 && args[0].starts_with(&crate::get_uri_prefix()) {
@@ -370,27 +375,28 @@ pub fn core_main() -> Option<Vec<String>> {
                     return None;
                 }
 
-                let text = match crate::platform::prepare_custom_client_update() {
-                    Err(e) => {
-                        log::error!("Error preparing custom client update: {}", e);
-                        "Update failed!".to_string()
+                let result = crate::platform::prepare_custom_client_update().and_then(|ready| {
+                    if !ready {
+                        hbb_common::bail!("Invalid custom client update");
                     }
-                    Ok(false) => "Update failed!".to_string(),
-                    Ok(true) => match platform::update_me(false) {
-                        Ok(_) => "Updated successfully!".to_string(),
-                        Err(err) => {
-                            log::error!("Failed with error: {err}");
-                            "Update failed!".to_string()
-                        }
-                    },
+                    platform::update_me(false)
+                });
+                let text = if let Err(err) = &result {
+                    log::error!("Windows update failed: {err:#}");
+                    "Update failed!"
+                } else {
+                    "Updated successfully!"
                 };
                 Toast::new(Toast::POWERSHELL_APP_ID)
                     .title(&config::APP_NAME.read().unwrap())
-                    .text1(&translate(text))
+                    .text1(&translate(text.to_owned()))
                     .sound(Some(Sound::Default))
                     .duration(Duration::Short)
                     .show()
                     .ok();
+                if result.is_err() {
+                    std::process::exit(1);
+                }
                 return None;
             } else if args[0] == "--after-install" {
                 if let Err(err) = platform::run_after_install() {

@@ -16,6 +16,7 @@ import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/gesture_help.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_session_controls.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:flutter_hbb/mobile/widgets/remote_text_input.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
@@ -231,6 +232,7 @@ class _RemotePageState extends State<RemotePage>
         gFFI.dialogManager.showLoading(
           translate('Reconnecting...'),
           onCancel: _requestDisconnect,
+          mobilePresentation: true,
         );
       },
       onReconnectFailed: (error, stackTrace) {
@@ -279,6 +281,7 @@ class _RemotePageState extends State<RemotePage>
       gFFI.dialogManager.showLoading(
         translate('Connecting...'),
         onCancel: closeConnection,
+        mobilePresentation: true,
       );
       unawaited(_startConnection());
     });
@@ -1058,7 +1061,10 @@ class _RemotePageState extends State<RemotePage>
                         context, gFFI, showTests: true,
                       ),
                     ),
-                  ]);
+                  ],
+                    title: Text(translate('Clipboard diagnostics')),
+                    dialogManager: gFFI.dialogManager,
+                  );
                 }
               : null,
           showInputControls:
@@ -1238,7 +1244,6 @@ class _RemotePageState extends State<RemotePage>
   void showActions(String id) async {
     final modeEpoch = _keyboardInputModes.epoch;
     final mobileActionMenus = _getMobileActionMenus();
-    final menus = toolbarControls(context, id, gFFI);
     final keyboardToggles = toolbarKeyboardToggles(gFFI);
     final currentKeyboardMode =
         await bind.sessionGetKeyboardMode(sessionId: gFFI.sessionId) ??
@@ -1314,9 +1319,15 @@ class _RemotePageState extends State<RemotePage>
     gFFI.dialogManager
         .show(
           (setDialogState, close, dialogContext) {
+            final menus = toolbarControls(
+              context,
+              id,
+              gFFI,
+              closeMenu: close,
+            );
             MobileRemoteActionItem actionItem(TTextMenu menu) =>
                 MobileRemoteActionItem(
-                  child: menu.getChild(),
+                  child: menu.getChild(wrapLabel: useMobileModalDesign),
                   onPressed: menu.onPressed == null
                       ? null
                       : () {
@@ -1332,7 +1343,7 @@ class _RemotePageState extends State<RemotePage>
               onClose: close,
               scrollable: true,
               child: MobileRemoteActionsContent(
-                showTitle: !mobileRemoteMenuIsIos,
+                showTitle: !useMobileModalDesign,
                 primarySections: [
                   if (gFFI.ffiModel.keyboard)
                     MobileRemoteActionSection(
@@ -1452,18 +1463,11 @@ class _RemotePageState extends State<RemotePage>
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
               child: Row(
                 children: [
-                  IconButton(
+                  MobileMenuBackButton(
                     key: const Key('mobile-remote-custom-buttons-back'),
-                    tooltip: translate('Back'),
-                    style: IconButton.styleFrom(
-                      backgroundColor: Theme.of(
-                        context,
-                      ).colorScheme.surfaceContainerHighest,
-                      shape: const CircleBorder(),
-                    ),
+                    label: translate('Back'),
                     onPressed: () =>
                         setState(() => _showCustomButtonEditor = false),
-                    icon: const Icon(Icons.arrow_back),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -1489,7 +1493,7 @@ class _RemotePageState extends State<RemotePage>
             Expanded(
               child: ReorderableListView.builder(
                 key: const Key('mobile-remote-custom-buttons-list'),
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                padding: const EdgeInsets.fromLTRB(0, 12, 0, 24),
                 itemCount: _quickKeyOrder.length,
                 onReorderItem: (oldIndex, newIndex) {
                   setState(() {
@@ -1499,16 +1503,12 @@ class _RemotePageState extends State<RemotePage>
                 },
                 itemBuilder: (context, index) {
                   final item = _quickKeyOrder[index];
-                  return Card(
+                  return MobileMenuRow(
                     key: ValueKey(item),
-                    child: ListTile(
-                      leading: const Icon(Icons.drag_handle),
-                      title: Text(
-                        mobileRemoteQuickKeyLabel(item, isMac: isMac),
-                      ),
-                      subtitle: Text(translate('Drag to reorder')),
-                      trailing: Text('${index + 1}'),
-                    ),
+                    leading: const Icon(Icons.drag_handle),
+                    title: Text(mobileRemoteQuickKeyLabel(item, isMac: isMac)),
+                    subtitle: Text(translate('Drag to reorder')),
+                    trailing: Text('${index + 1}'),
                   );
                 },
               ),
@@ -1590,10 +1590,13 @@ class _RemotePageState extends State<RemotePage>
       await showMobileRemotePopupMenu(context, [
         for (final menu in menus)
           MobileRemoteMenuItem(
-            child: menu.getChild(),
+            child: menu.getChild(wrapLabel: useMobileModalDesign),
             onPressed: menu.onPressed,
           ),
-      ]);
+        ],
+        title: Text(translate('Chat')),
+        dialogManager: gFFI.dialogManager,
+      );
     });
   }
 
@@ -1965,9 +1968,9 @@ Widget _mobileRemoteMenuDialog({
   required Widget child,
   required bool scrollable,
 }) {
-  if (mobileRemoteMenuIsIos) {
-    return MobileRemoteFullscreenMenu(
-      title: title,
+  if (useMobileModalDesign) {
+    return MobileMenuSheet(
+      title: Text(title),
       onClose: onClose,
       scrollable: scrollable,
       child: child,
@@ -1999,6 +2002,7 @@ void showOptions(
   required ValueChanged<MobileCursorInertiaSettings>
   onCursorInertiaSettingsChanged,
 }) async {
+  final menuEpoch = gFFI.screenViewAuthority.epoch;
   var displays = <Widget>[];
   final pi = gFFI.ffiModel.pi;
   final image = gFFI.ffiModel.getConnectionImageText();
@@ -2007,59 +2011,30 @@ void showOptions(
   }
   if (pi.displays.length > 1 && pi.currentDisplay != kAllDisplayValue) {
     final cur = pi.currentDisplay;
-    final children = <Widget>[];
-    final isDarkTheme = MyTheme.currentThemeMode() == ThemeMode.dark;
-    final numColorSelected = Colors.white;
-    final numColorUnselected = isDarkTheme ? Colors.grey : Colors.black87;
-    // We can't use `Theme.of(context).primaryColor` here, the color is:
-    // - light theme: 0xff2196f3 (Colors.blue)
-    // - dark theme: 0xff212121 (the canvas color?)
-    final numBgSelected = Theme.of(
-      context,
-    ).colorScheme.primary.withOpacity(0.6);
     final monitorLabels = pi.monitorLabels;
-    for (final i in pi.monitorOrder) {
-      children.add(
-        InkWell(
-          onTap: () {
-            if (i == cur) return;
-            openMonitorInTheSameTab(i, gFFI, pi);
-            gFFI.dialogManager.dismissAll();
-          },
-          child: Ink(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              border: Border.all(color: Theme.of(context).hintColor),
-              borderRadius: BorderRadius.circular(2.0),
-              color: i == cur ? numBgSelected : null,
-            ),
-            child: Center(
-              child: Text(
-                monitorLabels[i],
-                style: TextStyle(
-                  color: i == cur ? numColorSelected : numColorUnselected,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
     displays.add(
       Padding(
         padding: const EdgeInsets.only(top: 8),
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          spacing: 8,
-          children: children,
+        child: MobileMenuGroup(
+          children: [
+            for (final i in pi.monitorOrder)
+              MobileMenuRow(
+                title: Text(monitorLabels[i]),
+                selected: i == cur,
+                trailing: mobileRemoteChoiceAffordance(
+                  context,
+                  selected: i == cur,
+                ),
+                onTap: () {
+                  if (i == cur) return;
+                  openMonitorInTheSameTab(i, gFFI, pi);
+                  gFFI.dialogManager.dismissAll();
+                },
+              ),
+          ],
         ),
       ),
     );
-  }
-  if (displays.isNotEmpty) {
-    displays.add(const Divider(color: MyTheme.border));
   }
 
   final selectedViewMode = gFFI.canvasModel.mobileViewScaleMode;
@@ -2151,6 +2126,8 @@ void showOptions(
     }
   }
 
+  if (!context.mounted || !gFFI.screenViewAuthority.accepts(menuEpoch)) return;
+
   dialogManager
       .show(
         (setState, close, context) {
@@ -2188,7 +2165,7 @@ void showOptions(
             onClose: close,
             scrollable: false,
             child: MobileRemoteOptionsContent(
-              showTitle: !mobileRemoteMenuIsIos,
+              showTitle: !useMobileModalDesign,
               header: [
                 ...displays,
                 if (pi.displays.length > 1)
@@ -2420,9 +2397,7 @@ void showOptions(
               ],
               footer: [
                 if (privacyModeList.length > 1)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
+                  MobileMenuRow(
                     title: Text(translate('Privacy mode')),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => setPrivacyModeDialog(
@@ -2443,6 +2418,125 @@ void showOptions(
       });
 }
 
+Widget _mobileVirtualDisplayMenuContent(
+  FFI ffi,
+  String id,
+  VoidCallback close,
+) {
+  final pi = ffi.ffiModel.pi;
+  final privacyModeState = PrivacyModeState.find(id);
+  bool canChange() => privacyModeState.isEmpty;
+
+  if (pi.isRustDeskIdd) {
+    return MobileMenuGroup(
+      children: [
+        for (var index = 0; index < kMaxVirtualDisplayCount; index++)
+          Obx(() {
+            final value = pi.RustDeskVirtualDisplays.contains(index + 1);
+            final onChanged = canChange()
+                ? (bool? next) {
+                    if (next == null) return;
+                    bind.sessionToggleVirtualDisplay(
+                      sessionId: ffi.sessionId,
+                      index: index + 1,
+                      on: next,
+                    );
+                    close();
+                  }
+                : null;
+            return mobileRemoteToggleTile(
+              value: value,
+              onChanged: onChanged,
+              title: Text('${translate('Virtual display')} ${index + 1}'),
+            );
+          }),
+        Obx(
+          () => MobileMenuRow(
+            title: Text(translate('Plug out all')),
+            enabled: canChange(),
+            destructive: true,
+            onTap: canChange()
+                ? () {
+                    bind.sessionToggleVirtualDisplay(
+                      sessionId: ffi.sessionId,
+                      index: kAllVirtualDisplay,
+                      on: false,
+                    );
+                    close();
+                  }
+                : null,
+          ),
+        ),
+      ],
+    );
+  }
+
+  if (pi.isAmyuniIdd) {
+    return Obx(() {
+      final count = pi.amyuniVirtualDisplayCount;
+      final canRemove = canChange() && count > 0;
+      final canAdd = canChange() && count < 4;
+      return MobileMenuGroup(
+        children: [
+          MobileMenuRow(
+            title: Text('${translate('Virtual display')}: $count'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: translate('Remove'),
+                  onPressed: canRemove
+                      ? () {
+                          bind.sessionToggleVirtualDisplay(
+                            sessionId: ffi.sessionId,
+                            index: 0,
+                            on: false,
+                          );
+                          close();
+                        }
+                      : null,
+                  icon: const Icon(Icons.remove),
+                ),
+                IconButton(
+                  tooltip: translate('Add'),
+                  onPressed: canAdd
+                      ? () {
+                          bind.sessionToggleVirtualDisplay(
+                            sessionId: ffi.sessionId,
+                            index: 0,
+                            on: true,
+                          );
+                          close();
+                        }
+                      : null,
+                  icon: const Icon(Icons.add),
+                ),
+              ],
+            ),
+          ),
+          MobileMenuRow(
+            title: Text(translate('Plug out all')),
+            enabled: canRemove,
+            destructive: true,
+            onTap: canRemove
+                ? () {
+                    bind.sessionToggleVirtualDisplay(
+                      sessionId: ffi.sessionId,
+                      index: kAllVirtualDisplay,
+                      on: false,
+                    );
+                    close();
+                  }
+                : null,
+          ),
+        ],
+      );
+    });
+  }
+
+  return const SizedBox.shrink();
+}
+
 TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
   if (!showVirtualDisplayMenu(ffi)) {
     return null;
@@ -2453,6 +2547,16 @@ TTextMenu? getVirtualDisplayMenu(FFI ffi, String id) {
       ffi.dialogManager
           .show(
             (setState, close, context) {
+              if (useMobileModalDesign) {
+                return Align(
+                  alignment: Alignment.bottomCenter,
+                  child: MobileMenuSheet(
+                    title: Text(translate('Virtual display')),
+                    onClose: close,
+                    child: _mobileVirtualDisplayMenuContent(ffi, id, close),
+                  ),
+                );
+              }
               final children = getVirtualDisplayMenuChildren(ffi, id, close);
               return CustomAlertDialog(
                 title: Text(translate('Virtual display')),
@@ -2506,6 +2610,43 @@ TTextMenu? getResolutionMenu(FFI ffi, String id) {
                     ),
                   )
                   .toList();
+              if (useMobileModalDesign) {
+                return Align(
+                  alignment: Alignment.bottomCenter,
+                  child: MobileMenuSheet(
+                    title: Text(translate('Resolution')),
+                    onClose: close,
+                    child: MobileMenuGroup(
+                      children: [
+                        for (final resolution in resolutions)
+                          MobileMenuRow(
+                            title: Text(
+                              '${resolution.width}x${resolution.height}',
+                            ),
+                            selected:
+                                '${resolution.width}x${resolution.height}' ==
+                                '${display.width}x${display.height}',
+                            trailing: mobileRemoteChoiceAffordance(
+                              context,
+                              selected:
+                                  '${resolution.width}x${resolution.height}' ==
+                                  '${display.width}x${display.height}',
+                            ),
+                            onTap: () {
+                              close();
+                              bind.sessionChangeResolution(
+                                sessionId: ffi.sessionId,
+                                display: pi.currentDisplay,
+                                width: resolution.width,
+                                height: resolution.height,
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                );
+              }
               return CustomAlertDialog(
                 title: Text(translate('Resolution')),
                 content: Column(

@@ -48,9 +48,10 @@ void initializeDesktopRemoteInputSource() {
 
 bool shouldRearmDesktopRemoteInputOnPointerDown({
   required bool isWindowsPlatform,
+  required bool isMacOSPlatform,
   required bool cursorOverImage,
 }) {
-  return !isWindowsPlatform && !cursorOverImage;
+  return isWindowsPlatform || isMacOSPlatform || !cursorOverImage;
 }
 
 class RemotePage extends StatefulWidget {
@@ -153,6 +154,10 @@ class _RemotePageState extends State<RemotePage>
   StreamSubscription<DesktopTabState>? _tabStateSubscription;
   DesktopQualityMonitorWindowController? _qualityMonitorWindowController;
   int _keyboardFocusGeneration = 0;
+  final _keyboardActivation = RemoteKeyboardActivation();
+  StreamSubscription<bool>? _macKeyboardFocus;
+  late bool _wasActiveTab;
+  bool _transferring = false;
   String keyboardMode = "legacy";
   bool _isWindowBlur = false;
   final _cursorOverImage = false.obs;
@@ -221,7 +226,14 @@ class _RemotePageState extends State<RemotePage>
     unawaited(_videoVisibilityReporter.update(visible));
   }
 
-  void _onTabStateChanged(DesktopTabState _) => _reportVideoVisibility();
+  void _onTabStateChanged(DesktopTabState _) {
+    _reportVideoVisibility();
+    final active = _isActiveTab;
+    if (_wasActiveTab && !active) {
+      _releaseKeyboardCapture();
+    }
+    _wasActiveTab = active;
+  }
 
   // The refresh rate of the screen this window is on, for the playout clock of
   // the Movie profile.
@@ -270,6 +282,9 @@ class _RemotePageState extends State<RemotePage>
     required bool preserveEditableTextFocus,
   }) {
     if (!mounted ||
+        _disposed ||
+        _transferring ||
+        _windowMinimized ||
         !shouldRestoreRemoteKeyboardFocus(
           windowBlurred: _isWindowBlur,
           activationPending: _awaitingWindowActivation || stateGlobal.connectionActivationPending,
@@ -295,41 +310,112 @@ class _RemotePageState extends State<RemotePage>
         preserveEditableTextFocus: preserveEditableTextFocus,
       );
     });
+    // A static desktop may not produce another video frame after a switch.
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
+  bool get _canActivate =>
+      mounted && !_disposed && !_transferring && !_windowMinimized && _isActiveTab;
+
+  bool get _restoreCaptureOnFocus => shouldResumeRemoteKeyboardCapture(
+        cursorOverImage: _cursorOverImage.value,
+        macOSFullscreen: isMacOS && stateGlobal.fullscreen.value,
+        windowsCanvasFocused: isWindows && _rawKeyFocusNode.hasFocus,
+      );
+
   void activateKeyboardInput() async {
-    if (_awaitingWindowActivation || stateGlobal.connectionActivationPending) {
-      if (!await RdPlatformChannel.instance.isConnectionWindowFocused() || !mounted || _disposed) return;
+    if (!_canActivate) return;
+    if (_isWindowBlur ||
+        _awaitingWindowActivation ||
+        stateGlobal.connectionActivationPending) {
+      if (!await _verifyWindowFocus() || !_canActivate) return;
+      _isWindowBlur = false;
       _awaitingWindowActivation = false;
       stateGlobal.connectionActivationPending = false;
     }
     scheduleKeyboardFocus();
-    // Switching tabs does not necessarily move the pointer, so Flutter may
-    // omit a fresh MouseRegion enter event. Re-arm native Source 1 when the
-    // activated page already knows that the pointer is over its image.
-    if (_cursorOverImage.value) {
-      _enterRemoteInput();
+    if (_restoreCaptureOnFocus) _enterRemoteInput();
+  }
+
+  Future<bool> _verifyWindowFocus() async {
+    try {
+      return await _keyboardActivation.verify(
+        RdPlatformChannel.instance.isConnectionWindowFocused,
+      );
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 
-  void _enterRemoteInput() {
-    if (_awaitingWindowActivation || stateGlobal.connectionActivationPending) return;
-    _ffi.inputModel.enterOrLeave(true);
+  void _releaseKeyboardCapture() {
+    _keyboardActivation.cancel();
+    _keyboardFocusGeneration++;
+    if (!_transferring) _ffi.inputModel.setNativeKeyboardFocus(false);
+  }
+
+  void _enterRemoteInput({bool keyboardOnly = false}) async {
+    if (!_canActivate ||
+        _awaitingWindowActivation ||
+        stateGlobal.connectionActivationPending) {
+      return;
+    }
+    if (isWindows || isMacOS) {
+      if (!await _verifyWindowFocus() ||
+          !_canActivate ||
+          _isWindowBlur ||
+          _awaitingWindowActivation ||
+          stateGlobal.connectionActivationPending ||
+          !_rawKeyFocusNode.canRequestFocus ||
+          _hasEditableTextFocus) {
+        return;
+      }
+    }
+    if (keyboardOnly) {
+      _ffi.inputModel.setNativeKeyboardFocus(true);
+    } else {
+      _ffi.inputModel.enterOrLeave(true);
+    }
+  }
+
+  void _onMacKeyboardFocus(bool focused) {
+    if (!mounted || _disposed || _transferring) return;
+    if (focused) {
+      onWindowFocus();
+    } else {
+      onWindowBlur();
+    }
   }
 
   void _handleToolbarMenuFocusChanged(bool menuOpen) {
     _keyboardFocusGeneration += 1;
     _rawKeyFocusNode.canRequestFocus = !menuOpen;
-    if (!menuOpen) {
+    if (menuOpen) {
+      if (isWindows || isMacOS) _releaseKeyboardCapture();
+    } else {
       scheduleKeyboardFocus(preserveEditableTextFocus: true);
+      if ((isWindows || isMacOS) && _restoreCaptureOnFocus) {
+        _enterRemoteInput(keyboardOnly: true);
+      }
     }
   }
 
   Future<void> prepareForSessionTransfer() async {
+    _releaseKeyboardCapture();
+    // The destination reuses the session ID. Late focus and dispose events
+    // from this page must not take or release its keyboard.
+    _transferring = true;
     // Stop the native renderer before the destination registers a texture for
     // this same Rust session/display. Closing a still-registered plugin texture
     // can race the render thread and crash inside texture_rgba_renderer.
-    await _ffi.textureModel.onRemotePageDispose(true);
+    try {
+      await _ffi.textureModel.onRemotePageDispose(true);
+    } catch (_) {
+      _transferring = false;
+      activateKeyboardInput();
+      rethrow;
+    }
   }
 
   _RemotePageState(String id) {
@@ -353,6 +439,7 @@ class _RemotePageState extends State<RemotePage>
     _reportDisplayRefreshRate();
     _awaitingWindowActivation = !widget.focusOnOpen;
     _ffi = FFI(widget.sessionId);
+    _ffi.dialogManager.sessionTabKey = widget.sessionTabKey?.value;
     _videoVisibilityOwner = 'remote-page:${Uuid().v4()}';
     _videoVisibilityReporter = VideoVisibilityReporter(
       (visible) => bind.sessionUpdateVideoVisibility(
@@ -363,6 +450,12 @@ class _RemotePageState extends State<RemotePage>
     );
     _windowMinimized = stateGlobal.isMinimized;
     _ffi.recordingModel.addListener(_onRecordingChanged);
+    _wasActiveTab = _isActiveTab;
+    if (isMacOS) {
+      _macKeyboardFocus = RdPlatformChannel.instance.keyboardWindowFocus.listen(
+        _onMacKeyboardFocus,
+      );
+    }
     _tabStateSubscription = widget.tabController?.state.listen(
       _onTabStateChanged,
     );
@@ -441,8 +534,8 @@ class _RemotePageState extends State<RemotePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       if (widget.pendingCachedPeerData == null) {
-        _ffi.dialogManager
-            .showLoading(translate('Connecting...'), onCancel: closeConnection);
+        _ffi.dialogManager.showLoading(translate('Connecting...'),
+            onCancel: _ffi.dialogManager.closeSession);
       }
     });
     WakelockManager.enable(_uniqueKey);
@@ -486,6 +579,7 @@ class _RemotePageState extends State<RemotePage>
     _blockableOverlayState.applyFfi(_ffi);
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _disposed || !_isActiveTab) return;
       widget.tabController?.onSelected?.call(_tabControllerKey);
     });
 
@@ -572,15 +666,14 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowBlur() {
     super.onWindowBlur();
-    _keyboardFocusGeneration += 1;
-    // On windows, we use `focus` way to handle keyboard better.
-    // Now on Linux, there's some rdev issues which will break the input.
-    // We disable the `focus` way for non-Windows temporarily.
-    if (isWindows) {
+    if (_disposed || _transferring) return;
+    if (isWindows || isMacOS) {
       _isWindowBlur = true;
-      // unfocus the primary-focus when the whole window is lost focus,
-      // and let OS to handle events instead.
-      _rawKeyFocusNode.unfocus();
+      _releaseKeyboardCapture();
+      if (isWindows) _rawKeyFocusNode.unfocus();
+    } else {
+      // X11 grabs themselves cause focus changes. Keep Linux pointer-driven.
+      _keyboardFocusGeneration++;
     }
     stateGlobal.isFocused.value = false;
 
@@ -591,14 +684,15 @@ class _RemotePageState extends State<RemotePage>
   @override
   void onWindowFocus() {
     super.onWindowFocus();
-    // See [onWindowBlur].
-    if (isWindows) {
-      _isWindowBlur = false;
-    }
+    if (_disposed || _transferring) return;
+    _isWindowBlur = false;
     stateGlobal.isFocused.value = true;
+    if (!_canActivate) return;
     _awaitingWindowActivation = false;
     stateGlobal.connectionActivationPending = false;
-    if (_cursorOverImage.value && !_hasEditableTextFocus) _enterRemoteInput();
+    if (_restoreCaptureOnFocus && !_hasEditableTextFocus) {
+      _enterRemoteInput(keyboardOnly: isMacOS);
+    }
     scheduleKeyboardFocus(preserveEditableTextFocus: true);
 
     // Restore relative mouse mode constraints when window regains focus.
@@ -619,16 +713,26 @@ class _RemotePageState extends State<RemotePage>
     _windowMinimized = false;
     _reportVideoVisibility();
     WakelockManager.enable(_uniqueKey);
-    scheduleKeyboardFocus(preserveEditableTextFocus: true);
+    _restoreAfterMinimize();
     // Update pointer lock center when window is restored
     _updatePointerLockCenterIfNeeded();
+  }
+
+  void _restoreAfterMinimize() {
+    if (!_canActivate) return;
+    scheduleKeyboardFocus(preserveEditableTextFocus: true);
+    if ((isWindows || isMacOS) && _restoreCaptureOnFocus) {
+      _enterRemoteInput(keyboardOnly: true);
+    }
   }
 
   // When the window is unminimized, onWindowMaximize or onWindowRestore can be called when the old state was maximized or not.
   @override
   void onWindowMaximize() {
     super.onWindowMaximize();
+    final wasMinimized = _windowMinimized;
     _windowMinimized = false;
+    if (wasMinimized) _restoreAfterMinimize();
     _reportVideoVisibility();
     WakelockManager.enable(_uniqueKey);
     // Update pointer lock center when window is maximized
@@ -671,6 +775,7 @@ class _RemotePageState extends State<RemotePage>
   void onWindowMinimize() {
     super.onWindowMinimize();
     _windowMinimized = true;
+    if (isWindows || isMacOS) _releaseKeyboardCapture();
     _reportVideoVisibility();
     WakelockManager.disable(_uniqueKey);
     // Release cursor constraints when minimized
@@ -708,6 +813,9 @@ class _RemotePageState extends State<RemotePage>
   @override
   Future<void> dispose() async {
     _disposed = true;
+    _releaseKeyboardCapture();
+    unawaited(_macKeyboardFocus?.cancel());
+    _macKeyboardFocus = null;
     _handoffStartTimer?.cancel();
     _videoVisibilityReady = false;
     _tabStateSubscription?.cancel();
@@ -830,6 +938,7 @@ class _RemotePageState extends State<RemotePage>
                 child: RawKeyFocusScope(
                     focusNode: _rawKeyFocusNode,
                     onFocusChange: (bool imageFocused) {
+                      if (_disposed || _transferring) return;
                       debugPrint(
                           "onFocusChange(window active:${!_isWindowBlur}) $imageFocused");
                       // See [onWindowBlur].
@@ -837,12 +946,15 @@ class _RemotePageState extends State<RemotePage>
                         if (_isWindowBlur) {
                           imageFocused = false;
                           Future.delayed(Duration.zero, () {
-                            _rawKeyFocusNode.unfocus();
+                            if (!_disposed && _isWindowBlur) {
+                              _rawKeyFocusNode.unfocus();
+                            }
                           });
                         }
                         if (imageFocused) {
                           _enterRemoteInput();
                         } else {
+                          _keyboardActivation.cancel();
                           _ffi.inputModel.enterOrLeave(false);
                         }
                       }
@@ -993,7 +1105,8 @@ class _RemotePageState extends State<RemotePage>
     }
 
     // See [onWindowBlur].
-    if (!isWindows) {
+    if (!isWindows && !_transferring && !_disposed) {
+      _keyboardActivation.cancel();
       _ffi.inputModel.enterOrLeave(false);
     }
   }
@@ -1039,31 +1152,25 @@ class _RemotePageState extends State<RemotePage>
       onExit: onExit,
       onHover: onHover,
       onPointerDown: (event) {
-        // A double check for blur status.
-        // Note: If there's an `onPointerDown` event is triggered, `_isWindowBlur` is expected being false.
-        // Sometimes the system does not send the necessary focus event to flutter. We should manually
-        // handle this inconsistent status by setting `_isWindowBlur` to false. So we can
-        // ensure the grab-key thread is running when our users are clicking the remote canvas.
-        if (_isWindowBlur) {
-          debugPrint(
-              "Unexpected status: onPointerDown is triggered while the remote window is in blur status");
-          _isWindowBlur = false;
-        }
-        final activationWasPending = _awaitingWindowActivation || stateGlobal.connectionActivationPending;
+        if (!_canActivate) return;
+        // A click can be the first focus signal after Alt+Tab or a Space
+        // switch. A cached hover flag says nothing about the native grab.
+        _isWindowBlur = false;
+        final activationWasPending =
+            _awaitingWindowActivation || stateGlobal.connectionActivationPending;
         _awaitingWindowActivation = false;
         stateGlobal.connectionActivationPending = false;
-        if (activationWasPending) _enterRemoteInput();
-        // macOS can omit MouseRegion.onEnter after a window/tab transition.
-        // Recover the native Source 1 grab on the first canvas click without
-        // releasing tracked modifiers on every normal pointer-down.
-        if (shouldRearmDesktopRemoteInputOnPointerDown(
-          isWindowsPlatform: isWindows,
-          cursorOverImage: _cursorOverImage.value,
-        )) {
-          _cursorOverImage.value = true;
-          _enterRemoteInput();
-        }
         _requestKeyboardFocusNow(preserveEditableTextFocus: false);
+        if (activationWasPending ||
+            shouldRearmDesktopRemoteInputOnPointerDown(
+              isWindowsPlatform: isWindows,
+              isMacOSPlatform: isMacOS,
+              cursorOverImage: _cursorOverImage.value,
+            )) {
+          final alreadyInside = _cursorOverImage.value;
+          _cursorOverImage.value = true;
+          _enterRemoteInput(keyboardOnly: alreadyInside && !activationWasPending);
+        }
       },
       inputModel: _ffi.inputModel,
       child: child,

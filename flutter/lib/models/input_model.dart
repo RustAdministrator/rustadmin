@@ -907,6 +907,13 @@ class InputModel {
     );
   }
 
+  // Reasserting capture on a click must not reset pointer, wheel or drag state.
+  void setNativeKeyboardFocus(bool focused) {
+    if (!isInputSourceFlutter) {
+      bind.sessionEnterOrLeave(sessionId: sessionId, enter: focused);
+    }
+  }
+
   void enterOrLeave(bool enter) {
     if (!enter) {
       unawaited(
@@ -927,9 +934,7 @@ class InputModel {
     }
     _relativeMouse.onEnterOrLeaveImage(enter);
     _flingTimer?.cancel();
-    if (!isInputSourceFlutter) {
-      bind.sessionEnterOrLeave(sessionId: sessionId, enter: enter);
-    }
+    setNativeKeyboardFocus(enter);
     if (!isWeb && enter) {
       bind.setCurSessionId(sessionId: sessionId);
     }

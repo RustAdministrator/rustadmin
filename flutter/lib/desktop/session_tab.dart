@@ -54,6 +54,23 @@ class SessionTabKey {
 }
 
 @immutable
+class FileTransferLaunch {
+  const FileTransferLaunch({
+    required this.peerId,
+    this.password,
+    this.isSharedPassword,
+    this.forceRelay,
+    this.connToken,
+  });
+
+  final String peerId;
+  final String? password;
+  final bool? isSharedPassword;
+  final bool? forceRelay;
+  final String? connToken;
+}
+
+@immutable
 class RemoteSessionLaunch {
   const RemoteSessionLaunch({
     required this.peerId,
@@ -113,6 +130,27 @@ bool shouldRestoreRemoteKeyboardFocus({
     activeTab &&
     !editableTextFocused;
 
+// Returning to a fullscreen Space need not deliver a new pointer enter.
+bool shouldResumeRemoteKeyboardCapture({
+  required bool cursorOverImage,
+  required bool macOSFullscreen,
+  required bool windowsCanvasFocused,
+}) =>
+    cursorOverImage || macOSFullscreen || windowsCanvasFocused;
+
+// A platform focus query may finish after a blur, pointer exit or tab switch.
+class RemoteKeyboardActivation {
+  int _generation = 0;
+
+  void cancel() => ++_generation;
+
+  Future<bool> verify(Future<bool> Function() isForeground) async {
+    final generation = ++_generation;
+    final focused = await isForeground();
+    return focused && generation == _generation;
+  }
+}
+
 bool shouldCloseMainWindowWithSessions({
   required bool hasHostedRemoteSessions,
 }) =>
@@ -134,6 +172,7 @@ Future<String?> prepareRemoteSessionTransfer({
 class MainWindowSessionBridge {
   MainWindowSessionBridge({
     required this.openRemoteSession,
+    required this.openFileTransfer,
     required this.activateTab,
     required this.activateRemoteSession,
     required this.getCachedRemoteSession,
@@ -144,6 +183,7 @@ class MainWindowSessionBridge {
   });
 
   final Future<bool> Function(RemoteSessionLaunch launch) openRemoteSession;
+  final Future<void> Function(FileTransferLaunch launch) openFileTransfer;
   final Future<bool> Function(String tabId) activateTab;
   final Future<bool> Function(String peerId, {required bool focusOnOpen}) activateRemoteSession;
   final Future<String?> Function({

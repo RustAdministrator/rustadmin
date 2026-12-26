@@ -86,6 +86,7 @@ void main() {
     );
     await tester.pumpWidget(
       GetMaterialApp(
+        theme: MyTheme.lightTheme,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,

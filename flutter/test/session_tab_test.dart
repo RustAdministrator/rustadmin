@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/desktop/session_tab.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -6,6 +8,7 @@ import 'package:get/get.dart';
 
 MainWindowSessionBridge _bridge() => MainWindowSessionBridge(
   openRemoteSession: (_) async => true,
+  openFileTransfer: (_) async {},
   activateTab: (_) async => true,
   activateRemoteSession: (_, {required focusOnOpen}) async => true,
   getCachedRemoteSession:
@@ -20,6 +23,41 @@ MainWindowSessionBridge _bridge() => MainWindowSessionBridge(
 );
 
 void main() {
+  group('remote keyboard activation', () {
+    test('restores capture without pointer movement when switching back', () {
+      bool resume({bool hovered = false, bool fullscreen = false, bool canvas = false}) =>
+          shouldResumeRemoteKeyboardCapture(
+            cursorOverImage: hovered,
+            macOSFullscreen: fullscreen,
+            windowsCanvasFocused: canvas,
+          );
+
+      expect(resume(fullscreen: true), isTrue);
+      expect(resume(canvas: true), isTrue);
+      expect(resume(hovered: true), isTrue);
+      expect(resume(), isFalse);
+    });
+
+    test('blur cancels an outstanding foreground check', () async {
+      final activation = RemoteKeyboardActivation();
+      final foreground = Completer<bool>();
+      final pending = activation.verify(() => foreground.future);
+      activation.cancel();
+      foreground.complete(true);
+      expect(await pending, isFalse);
+    });
+
+    test('only the newest focus request can capture the keyboard', () async {
+      final activation = RemoteKeyboardActivation();
+      final foreground = Completer<bool>();
+      final first = activation.verify(() => foreground.future);
+      expect(await activation.verify(() async => true), isTrue);
+      foreground.complete(true);
+      expect(await first, isFalse);
+      expect(await activation.verify(() async => false), isFalse);
+    });
+  });
+
   group('fullscreen tab visibility', () {
     test('uses the preference only while the window is fullscreen', () {
       expect(

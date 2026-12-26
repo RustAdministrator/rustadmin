@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -64,6 +65,24 @@ class RustDeskMultiWindowManager {
   RustDeskMultiWindowManager._();
 
   static final instance = RustDeskMultiWindowManager._();
+
+  // Only serialize native window creation. A queued tab request must check
+  // the registered windows again after the preceding creation has finished.
+  Future<void>? _creatingWindow;
+
+  Future<T> _createSerially<T>(Future<T> Function() create) async {
+    final previous = _creatingWindow;
+    final done = Completer<void>();
+    _creatingWindow = done.future;
+    try {
+      if (previous != null) await previous;
+      return await create();
+    } finally {
+      // Deliver errors to the caller without poisoning subsequent launches.
+      if (identical(_creatingWindow, done.future)) _creatingWindow = null;
+      done.complete();
+    }
+  }
 
   final Set<int> _inactiveWindows = {};
   final Set<int> _activeWindows = {};
@@ -195,7 +214,10 @@ class RustDeskMultiWindowManager {
     );
   }
 
-  Future<int> newSessionWindow(
+  Future<WindowController> createQualityMonitorWindow(String arguments) =>
+      _createSerially(() => DesktopMultiWindow.createWindow(arguments));
+
+  Future<int> _createSessionWindow(
     WindowType type,
     String remoteId,
     String msg,
@@ -226,8 +248,8 @@ class RustDeskMultiWindowManager {
         connectionFocusFromArguments(jsonDecode(msg) as Map))) {
       Future.microtask(() => windowController.show());
     }
-    registerActiveWindow(windowId);
     windows.add(windowId);
+    await registerActiveWindow(windowId);
     return windowId;
   }
 
@@ -241,9 +263,12 @@ class RustDeskMultiWindowManager {
     Rect? screenRect,
   }) async {
     if (openInTabs) {
-      if (windows.isEmpty) {
-        final windowId = await newSessionWindow(
+      final windowId = await _createSerially<int?>(() async {
+        if (windows.isNotEmpty) return null;
+        return _createSessionWindow(
             type, remoteId, msg, windows, screenRect != null);
+      });
+      if (windowId != null) {
         logUiEvent('session window: new window $windowId for $type in tabs');
         return MultiWindowCallResult(windowId, null);
       } else {
@@ -270,8 +295,8 @@ class RustDeskMultiWindowManager {
           }
         }
       }
-      final windowId = await newSessionWindow(
-          type, remoteId, msg, windows, screenRect != null);
+      final windowId = await _createSerially(() => _createSessionWindow(
+          type, remoteId, msg, windows, screenRect != null));
       logUiEvent('session window: new window $windowId for $type');
       return MultiWindowCallResult(windowId, null);
     }
@@ -524,6 +549,27 @@ class RustDeskMultiWindowManager {
     bool? forceRelay,
     String? connToken,
   }) async {
+    if (isWindows) {
+      // Opening another engine here can invalidate the main engine's
+      // ANGLE draw state. Cold-start links can arrive before the first frame.
+      if (MainWindowSessionBridge.current == null) {
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      final bridge = MainWindowSessionBridge.current;
+      if (bridge == null) {
+        logUiEvent('file transfer: main window unavailable');
+        showToast(translate('Failed to connect'));
+        return MultiWindowCallResult(kInvalidWindowId, null);
+      }
+      await bridge.openFileTransfer(FileTransferLaunch(
+        peerId: remoteId,
+        password: password,
+        isSharedPassword: isSharedPassword,
+        forceRelay: forceRelay,
+        connToken: connToken,
+      ));
+      return MultiWindowCallResult(kMainWindowId, null);
+    }
     return await newSession(
       WindowType.FileTransfer,
       kWindowEventNewFileTransfer,
@@ -609,8 +655,8 @@ class RustDeskMultiWindowManager {
     final msg = jsonEncode(params);
 
     // Always create a new window for terminal
-    final windowId = await newSessionWindow(
-        WindowType.Terminal, remoteId, msg, _terminalWindows, false);
+    final windowId = await _createSerially(() => _createSessionWindow(
+        WindowType.Terminal, remoteId, msg, _terminalWindows, false));
     return MultiWindowCallResult(windowId, null);
   }
 
