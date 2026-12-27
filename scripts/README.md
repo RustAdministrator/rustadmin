@@ -255,6 +255,12 @@ Run on macOS:
 scripts/build_macos.sh
 ```
 
+Platform profile validation needs Python 3.11 or newer with `tomllib`.
+Before cleaning the Flutter build, the script checks each `python3` on `PATH`
+in order, then tries `python3.15` through `python3.11`. To select a specific
+interpreter, run `RUSTADMIN_PYTHON=/path/to/python3 scripts/build_macos.sh`.
+An invalid override stops the build before cleanup. `--sign-only` skips this check.
+
 Hardware codecs are enabled by default. If FFmpeg/hwcodec dependencies are not
 available, the script writes `build/macos-build-report.md`, reports the fallback
 as an error, and exits nonzero so the issue is not missed. Use `--no-hwcodec`

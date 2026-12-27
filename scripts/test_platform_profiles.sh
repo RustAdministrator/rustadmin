@@ -113,4 +113,43 @@ expect_failure "required: --wrapper" \
   --profile android-arm64 --target aarch64-linux-android --abi arm64-v8a \
   --features flutter
 
+# Exercise the macOS wrapper without touching the real Flutter tree or building.
+(
+  fixture="$(mktemp -d "${TMPDIR:-/tmp}/rustadmin-profile.XXXXXX")"
+  trap 'rm -rf "$fixture"' EXIT
+  mkdir -p "$fixture"/{scripts,bin,flutter/build/macos} "$fixture/new tools"
+  cp "$repo_root/scripts/build_macos.sh" "$fixture/scripts/"
+  ln -s "$validator" "$fixture/scripts/platform_profiles.py"
+  ln -s "$(type -P false)" "$fixture/bin/python3"
+  ln -s "$(type -P python3)" "$fixture/new tools/python3"
+  ln -s "$(type -P python3)" "$fixture/bin/explicit-python3"
+  ln -s "$(type -P true)" "$fixture/bin/flutter"
+  printf '%s\n' '#!/bin/sh' 'echo "host: invalid-macos-target"' > "$fixture/bin/rustc"
+  chmod +x "$fixture/bin/rustc"
+  run_wrapper() {
+    local status=0
+    env -i HOME="$fixture" PATH="$fixture/bin:$fixture/new tools:$PATH" \
+      RUSTADMIN_PYTHON="${1:-}" RUSTADMIN_SKIP_BRIDGE_GEN=1 CARGO_TARGET_DIR="$fixture/target" \
+      RUSTADMIN_MACOS_BUILD_REPORT="$fixture/report.md" \
+      bash "$fixture/scripts/build_macos.sh" --clean --skip-cargo --no-sign \
+      >"$fixture/output" 2>&1 || status=$?
+    [[ "$status" == 2 ]] || { cat "$fixture/output" >&2; exit 1; }
+  }
+
+  # A bad explicit override must stop before --clean removes the existing bundle.
+  run_wrapper "$fixture/bin/python3"
+  [[ -d "$fixture/flutter/build/macos" ]]
+  grep -Fq 'RUSTADMIN_PYTHON' "$fixture/report.md"
+
+  # Skip the broken first python3, then propagate a genuine validator failure.
+  run_wrapper
+  grep -Fq 'target invalid-macos-target is not supported' "$fixture/output"
+  grep -Fq 'platform_profiles.py' "$fixture/report.md"
+  grep -Fq "Using Python for platform profile validation: $fixture/new tools/python3" "$fixture/output"
+
+  # A valid explicit override takes precedence over the later usable python3.
+  run_wrapper "$fixture/bin/explicit-python3"
+  grep -Fq "Using Python for platform profile validation: $fixture/bin/explicit-python3" "$fixture/output"
+)
+
 echo "Platform profile validation tests passed."

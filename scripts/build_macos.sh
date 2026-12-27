@@ -11,6 +11,8 @@ failed instead of silently producing a non-hwcodec artifact. Pass --no-hwcodec
 to opt out intentionally.
 
 Environment overrides:
+  RUSTADMIN_PYTHON             Python 3.11+ executable for platform profile validation.
+                              Default: first compatible python3 on PATH, then versioned names.
   RUSTADMIN_FLUTTER_ROOT       Flutter SDK root. Default: first flutter in PATH
   RUSTADMIN_SKIP_BRIDGE_GEN    Set to 1 to skip flutter_rust_bridge codegen. Default: 0
   RUSTADMIN_FORCE_BRIDGE_GEN   Set to 1 to regenerate bridge files even if current. Default: 0
@@ -187,10 +189,12 @@ write_build_report() {
 }
 
 record_failed_command() {
-  local exit_code="$?"
+  local exit_code="$1"
+  local line="$2"
+  local command="$3"
   if [[ "$build_report_recording_error" -eq 0 ]]; then
     build_report_recording_error=1
-    report_error "Command failed at line ${BASH_LINENO[0]:-unknown} with exit $exit_code: ${BASH_COMMAND:-unknown}"
+    report_error "Command failed at line $line with exit $exit_code: $command"
   fi
   return "$exit_code"
 }
@@ -205,7 +209,7 @@ record_signal() {
   exit "$exit_code"
 }
 
-trap record_failed_command ERR
+trap 'record_failed_command "$?" "$LINENO" "$BASH_COMMAND"' ERR
 trap 'record_signal INT 130' INT
 trap 'record_signal TERM 143' TERM
 trap 'write_build_report "$?"' EXIT
@@ -375,11 +379,38 @@ compose_cargo_features() {
   printf '%s\n' "$cargo_features"
 }
 
+select_profile_python() {
+  local override="${RUSTADMIN_PYTHON:-${RUSTDESK_PYTHON:-}}"
+  local candidate
+  local probe='import sys, tomllib; sys.exit(sys.version_info < (3, 11))'
+  profile_python=""
+  if [[ -n "$override" ]]; then
+    if ! "$override" -c "$probe" >/dev/null 2>&1; then
+      report_error "RUSTADMIN_PYTHON=$override must point to Python 3.11 or newer with tomllib."
+      exit 2
+    fi
+    profile_python="$override"
+  else
+    # Apple's python3 can precede a compatible Homebrew or virtualenv installation.
+    while IFS= read -r candidate; do
+      if "$candidate" -c "$probe" >/dev/null 2>&1; then
+        profile_python="$candidate"
+        break
+      fi
+    done < <(type -aP python3 python3.15 python3.14 python3.13 python3.12 python3.11 2>/dev/null || true)
+    if [[ -z "$profile_python" ]]; then
+      report_error "Platform profile validation requires Python 3.11 or newer with tomllib. Add it to PATH or set RUSTADMIN_PYTHON to its executable."
+      exit 2
+    fi
+  fi
+  echo "Using Python for platform profile validation: $profile_python"
+}
+
 validate_platform_profile() {
   local cargo_features="$1"
   local rust_host
   rust_host="$(rustc -vV | sed -n 's/^host: //p')"
-  python3 "$repo_root/scripts/platform_profiles.py" check \
+  "$profile_python" "$repo_root/scripts/platform_profiles.py" check \
     --profile macos-release \
     --wrapper scripts/build_macos.sh \
     --target "$rust_host" \
@@ -619,6 +650,7 @@ EOF
 }
 
 if [[ "$sign_only" -eq 0 ]]; then
+  select_profile_python
   package_config="$flutter_dir/.dart_tool/package_config.json"
   if [[ "$clean" -eq 1 ]] ||
      [[ ! -f "$package_config" ]] ||
