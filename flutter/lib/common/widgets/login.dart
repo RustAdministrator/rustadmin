@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/hbbs/hbbs.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
+import 'package:flutter_hbb/mobile/widgets/mobile_modal.dart';
 import 'package:get/get.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -780,6 +781,8 @@ void logOutConfirmDialog() {
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
+      mobileDecision: true,
       content: Text(translate("logout_tip")),
       actions: [
         dialogButton(translate("Cancel"), onPressed: close, isOutline: true),

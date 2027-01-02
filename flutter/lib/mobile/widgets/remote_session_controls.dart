@@ -1,5 +1,5 @@
 import 'package:flutter/gestures.dart';
-import 'package:flutter/cupertino.dart' show CupertinoColors, CupertinoSwitch;
+import 'package:flutter/cupertino.dart' show CupertinoColors;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -315,15 +315,18 @@ class _MobileRemoteIntegerSliderState extends State<MobileRemoteIntegerSlider> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Expanded(child: Text(widget.label)),
-              const SizedBox(width: 8),
-              Text(
-                _valueLabel(_value),
-                style: Theme.of(context).textTheme.bodyMedium,
-              ),
-            ],
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
+            child: Row(
+              children: [
+                Expanded(child: Text(widget.label)),
+                const SizedBox(width: 8),
+                Text(
+                  _valueLabel(_value),
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ],
+            ),
           ),
           Slider(
             value: _value.toDouble(),
@@ -447,16 +450,18 @@ class _MobileOverlayAppearanceControlsState
     }
   }
 
+  Widget _heading(String title) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
+    child: Text(title, style: Theme.of(context).textTheme.titleSmall),
+  );
+
   @override
   Widget build(BuildContext context) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          widget.toolbarTitle,
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
+        _heading(widget.toolbarTitle),
         MobileRemoteIntegerSlider(
           key: const Key('mobile-toolbar-opacity-slider'),
           label: widget.toolbarOpacityLabel,
@@ -487,10 +492,7 @@ class _MobileOverlayAppearanceControlsState
             title: Text(widget.hideToolbarWithKeyboardLabel!),
           ),
         const Divider(),
-        Text(
-          widget.qualityMonitorTitle,
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
+        _heading(widget.qualityMonitorTitle),
         MobileRemoteIntegerSlider(
           key: const Key('mobile-quality-monitor-opacity-slider'),
           label: widget.inactiveOpacityLabel,
@@ -1870,6 +1872,7 @@ class MobileRemoteToggleItem {
     required this.value,
     required this.child,
     required this.onChanged,
+    this.subtitle,
     this.dividerBefore = false,
     this.commitSelection = true,
   });
@@ -1877,6 +1880,7 @@ class MobileRemoteToggleItem {
   final String id;
   final bool value;
   final Widget child;
+  final Widget? subtitle;
   final ValueChanged<bool?>? onChanged;
   final bool dividerBefore;
   /// False makes this a projection of [value], without optimistic local state.
@@ -1910,27 +1914,15 @@ Widget mobileRemoteToggleTile({
   required bool value,
   required ValueChanged<bool?>? onChanged,
   required Widget title,
+  Widget? subtitle,
 }) {
   if (useMobileModalDesign) {
-    return Builder(
-      builder: (context) {
-        final toggle = mobileMenuUsesCupertino(context)
-            ? CupertinoSwitch(
-                value: value,
-                onChanged: onChanged == null ? null : (next) => onChanged(next),
-              )
-            : Switch(
-                value: value,
-                onChanged: onChanged == null ? null : (next) => onChanged(next),
-              );
-        return MobileMenuRow(
-          key: key,
-          title: title,
-          trailing: toggle,
-          enabled: onChanged != null,
-          onTap: onChanged == null ? null : () => onChanged(!value),
-        );
-      },
+    return MobileMenuSwitchRow(
+      key: key,
+      value: value,
+      onChanged: onChanged,
+      title: title,
+      subtitle: subtitle,
     );
   }
   return CheckboxListTile(
@@ -1940,6 +1932,7 @@ Widget mobileRemoteToggleTile({
     value: value,
     onChanged: onChanged,
     title: title,
+    subtitle: subtitle,
   );
 }
 
@@ -2291,6 +2284,7 @@ class _MobileRemoteKeyboardSettingsContentState
                     }
                   },
             title: toggle.child,
+            subtitle: toggle.subtitle,
           ),
         ],
         for (final action in widget.actions)
@@ -2463,6 +2457,7 @@ class _MobileRemoteOptionsContentState
                   }
                 },
           title: toggle.child,
+          subtitle: toggle.subtitle,
         ),
       );
     }
@@ -2590,12 +2585,21 @@ class _MobileRemoteOptionsContentState
     final content = sections.isNotEmpty
         ? _buildRadioSections(context, sections)
         : _buildRoot(context);
-    return SingleChildScrollView(
-      key: const Key('mobile-remote-options-scroll'),
-      controller: _scrollController,
-      primary: false,
-      physics: const ClampingScrollPhysics(),
-      child: content,
+    // On a page the system's Back leaves the section first. The session's sheet
+    // is not a route, so this does not apply there. iOS has no such button, and
+    // its back swipe would stop working.
+    return PopScope<void>(
+      canPop: sections.isEmpty || mobileMenuUsesCupertino(context),
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _showView();
+      },
+      child: SingleChildScrollView(
+        key: const Key('mobile-remote-options-scroll'),
+        controller: _scrollController,
+        primary: false,
+        physics: const ClampingScrollPhysics(),
+        child: content,
+      ),
     );
   }
 }

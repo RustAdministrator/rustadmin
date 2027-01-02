@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import 'mobile_modal.dart';
+import 'remote_session_controls.dart';
+
 enum MobileSettingsLayout { modern, classic }
 
 MobileSettingsLayout normalizeMobileSettingsLayout(
@@ -19,39 +22,55 @@ class MobileSettingsNavigationChevron extends StatelessWidget {
   const MobileSettingsNavigationChevron({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return const SizedBox(
-      width: 32,
-      height: 32,
-      child: Icon(Icons.chevron_right, size: 20),
-    );
-  }
+  Widget build(BuildContext context) =>
+      const Icon(Icons.chevron_right, size: 22);
 }
 
-class MobileSettingsRowTitle extends StatelessWidget {
-  const MobileSettingsRowTitle({super.key, required this.child});
+/// A bottom sheet with one choice per row, for the caller's modal overlay. The
+/// current choice only closes it.
+class MobileSettingsChoiceSheet<T> extends StatelessWidget {
+  const MobileSettingsChoiceSheet({
+    super.key,
+    required this.title,
+    required this.choices,
+    required this.value,
+    required this.onChanged,
+    required this.onClose,
+  });
 
-  final Widget child;
+  final String title;
+  final List<(T, String)> choices;
+  final T value;
+  final ValueChanged<T>? onChanged;
+  final VoidCallback onClose;
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTextStyle.merge(
-      style: Theme.of(context).textTheme.bodyLarge,
-      child: child,
-    );
-  }
-}
-
-class MobileSettingsRowSubtitle extends StatelessWidget {
-  const MobileSettingsRowSubtitle({super.key, required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return DefaultTextStyle.merge(
-      style: Theme.of(context).textTheme.bodySmall,
-      child: child,
+    final onChanged = this.onChanged;
+    return MobileMenuSheet(
+      title: Text(title),
+      onClose: onClose,
+      child: Builder(
+        builder: (context) => MobileMenuGroup(
+          children: [
+            for (final (choice, label) in choices)
+              MobileMenuRow(
+                title: Text(label),
+                enabled: onChanged != null,
+                selected: choice == value,
+                trailing: mobileRemoteChoiceAffordance(
+                  context,
+                  selected: choice == value,
+                ),
+                onTap: onChanged == null
+                    ? null
+                    : choice == value
+                    ? onClose
+                    : () => onChanged(choice),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -143,38 +162,32 @@ class MobileSettingsHome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView.separated(
-      key: const Key('mobile-settings-modern-root'),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      physics: const ClampingScrollPhysics(),
-      itemCount: items.length + 1,
-      separatorBuilder: (context, index) =>
-          index == 0 ? const SizedBox(height: 12) : const Divider(height: 1),
-      itemBuilder: (context, index) {
-        if (index == 0) return selector;
-        final item = items[index - 1];
-        return ListTile(
-          key: Key('mobile-settings-open-${item.id}'),
-          contentPadding: EdgeInsets.zero,
-          visualDensity: VisualDensity.compact,
-          leading: Container(
-            width: 40,
-            height: 40,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Icon(item.icon),
+    return MobileMenuSurface(
+      child: ListView(
+        key: const Key('mobile-settings-modern-root'),
+        padding: const EdgeInsets.only(top: 12, bottom: 24),
+        physics: const ClampingScrollPhysics(),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
+            child: selector,
           ),
-          title: MobileSettingsRowTitle(child: Text(item.title)),
-          subtitle: item.subtitle == null
-              ? null
-              : MobileSettingsRowSubtitle(child: Text(item.subtitle!)),
-          trailing: const MobileSettingsNavigationChevron(),
-          onTap: item.onPressed,
-        );
-      },
+          const SizedBox(height: 12),
+          MobileMenuGroup(
+            children: [
+              for (final item in items)
+                MobileMenuRow(
+                  key: Key('mobile-settings-open-${item.id}'),
+                  leading: Icon(item.icon),
+                  title: Text(item.title),
+                  subtitle: item.subtitle == null ? null : Text(item.subtitle!),
+                  trailing: const MobileSettingsNavigationChevron(),
+                  onTap: item.onPressed,
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -204,46 +217,56 @@ class MobileSettingsCategoryView extends StatelessWidget {
   final List<MobileSettingsCategoryGroup> groups;
 
   @override
-  Widget build(BuildContext context) {
-    return ListView(
-      key: Key('mobile-settings-category-$id'),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-      physics: const ClampingScrollPhysics(),
-      children: [
-        Row(
+  Widget build(BuildContext context) => MobileMenuSurface(
+    child: Builder(
+      builder: (context) {
+        final theme = Theme.of(context);
+        return ListView(
+          key: Key('mobile-settings-category-$id'),
+          padding: const EdgeInsets.only(top: 4, bottom: 24),
+          physics: const ClampingScrollPhysics(),
           children: [
-            IconButton(
-              key: const Key('mobile-settings-category-back'),
-              tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-              onPressed: onBack,
-              icon: const Icon(Icons.arrow_back),
+            Row(
+              children: [
+                MobileMenuBackButton(
+                  key: const Key('mobile-settings-category-back'),
+                  label: MaterialLocalizations.of(context).backButtonTooltip,
+                  onPressed: onBack,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(title, style: theme.textTheme.titleLarge),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(title, style: Theme.of(context).textTheme.titleLarge),
-            ),
+            for (var index = 0; index < groups.length; index++) ...[
+              if (index > 0) const SizedBox(height: 12),
+              // The first group usually has the name of the category.
+              if (groups[index].title.isNotEmpty &&
+                  (index > 0 || groups[index].title != title))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    mobileMenuInset,
+                    8,
+                    mobileMenuInset,
+                    4,
+                  ),
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      groups[index].title,
+                      style: theme.textTheme.titleSmall,
+                    ),
+                  ),
+                ),
+              MobileMenuGroup(children: groups[index].children),
+            ],
           ],
-        ),
-        const SizedBox(height: 8),
-        for (var groupIndex = 0; groupIndex < groups.length; groupIndex++) ...[
-          if (groupIndex > 0) const SizedBox(height: 16),
-          if (groups[groupIndex].title.isNotEmpty) ...[
-            Text(
-              groups[groupIndex].title,
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 4),
-          ],
-          for (
-            var childIndex = 0;
-            childIndex < groups[groupIndex].children.length;
-            childIndex++
-          ) ...[
-            if (childIndex > 0) const Divider(height: 1),
-            groups[groupIndex].children[childIndex],
-          ],
-        ],
-      ],
-    );
-  }
+        );
+      },
+    ),
+  );
 }

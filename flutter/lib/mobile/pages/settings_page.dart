@@ -27,6 +27,7 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/dialog.dart';
 import '../widgets/mobile_app_version.dart';
+import '../widgets/mobile_modal.dart';
 import '../mobile_remote_settings_repository.dart';
 import '../widgets/mobile_settings_layout.dart';
 import '../widgets/remote_session_controls.dart';
@@ -34,6 +35,9 @@ import 'home_page.dart';
 import 'scan_page.dart';
 
 class SettingsPage extends StatefulWidget implements PageShape {
+  /// The system's Back closes an open category before the home page takes it.
+  static bool categoryOpen = false;
+
   @override
   final title = translate("Settings");
 
@@ -324,6 +328,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    SettingsPage.categoryOpen = false;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -429,16 +434,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         ),
       if (enable2fa)
         SettingsTile.switchTile(
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(translate('Enable trusted devices')),
-              Text(
-                '* ${translate('enable-trusted-devices-tip')}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
+          title: Text(translate('Enable trusted devices')),
+          description: Text(translate('enable-trusted-devices-tip')),
           initialValue: _enableTrustedDevices,
           onToggle: isOptionFixed(kOptionEnableTrustedDevices)
               ? null
@@ -565,21 +562,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(translate("Direct IP Access")),
-                  Offstage(
-                    offstage: !_enableDirectIPAccess,
-                    child: Text(
-                      '${translate("Local Address")}: $_localIP${_directAccessPort.isEmpty ? "" : ":$_directAccessPort"}${_directAccessPairingPassphraseSet ? "\nLocal pairing passphrase: Required" : ""}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            Expanded(child: Text(translate("Direct IP Access"))),
             Offstage(
               offstage: !_enableDirectIPAccess,
               child: Row(
@@ -623,6 +606,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           ],
         ),
+        description: _enableDirectIPAccess
+            ? Text(
+                '${translate("Local Address")}: $_localIP${_directAccessPort.isEmpty ? "" : ":$_directAccessPort"}${_directAccessPairingPassphraseSet ? "\nLocal pairing passphrase: Required" : ""}',
+              )
+            : null,
         initialValue: _enableDirectIPAccess,
         onToggle: isOptionFixed(kOptionDirectServer)
             ? null
@@ -689,10 +677,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         title: Text(translate("Rendezvous pairing passphrase")),
         value: Padding(
           padding: EdgeInsets.symmetric(vertical: 8),
-          child: Text(
-            _peerPairingPassphraseSet ? 'Configured' : 'Disabled',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
+          child: Text(_peerPairingPassphraseSet ? 'Configured' : 'Disabled'),
         ),
         leading: Icon(Icons.verified_user_outlined),
         onPressed: isOptionFixed(kOptionPeerPairingPassphrase)
@@ -726,21 +711,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(translate("auto_disconnect_option_tip")),
-                  Offstage(
-                    offstage: !_allowAutoDisconnect,
-                    child: Text(
-                      '${_autoDisconnectTimeout.isEmpty ? '10' : _autoDisconnectTimeout} min',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            Expanded(child: Text(translate("auto_disconnect_option_tip"))),
             Offstage(
               offstage: !_allowAutoDisconnect,
               child: IconButton(
@@ -760,6 +731,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           ],
         ),
+        description: _allowAutoDisconnect
+            ? Text(
+                '${_autoDisconnectTimeout.isEmpty ? '10' : _autoDisconnectTimeout} min',
+              )
+            : null,
         initialValue: _allowAutoDisconnect,
         onToggle: isOptionFixed(kOptionAllowAutoDisconnect)
             ? null
@@ -830,15 +806,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     enhancementsTiles.add(
       SettingsTile.switchTile(
         initialValue: _enableStartOnBoot,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(translate('Start on boot')),
-            Text(
-              '* ${translate('Start the screen sharing service on boot, requires special permissions')}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
+        title: Text(translate('Start on boot')),
+        description: Text(
+          translate(
+            'Start the screen sharing service on boot, requires special permissions',
+          ),
         ),
         onToggle: (toValue) async {
           if (toValue) {
@@ -924,16 +896,8 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     enhancementsTiles.add(
       SettingsTile.switchTile(
         initialValue: !_floatingWindowDisabled,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(translate('Floating window')),
-            Text(
-              '* ${translate('floating_window_tip')}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ],
-        ),
+        title: Text(translate('Floating window')),
+        description: Text(translate('floating_window_tip')),
         onToggle: bind.mainIsOptionFixed(key: kOptionDisableFloatingWindow)
             ? null
             : onFloatingWindowChanged,
@@ -1442,8 +1406,11 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                   final confirmed =
                       await showDialog<bool>(
                         context: context,
-                        builder: (context) => AlertDialog(
-                          title: Text(translate('Delete diagnostic logs')),
+                        builder: (context) => CustomAlertDialog(
+                          mobilePresentation: useMobileModalDesign,
+                          mobileDecision: true,
+                          mobileDestructive: true,
+                          content: Text(translate('Delete diagnostic logs')),
                           actions: [
                             TextButton(
                               onPressed: () => Navigator.pop(context, false),
@@ -1454,6 +1421,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                               child: Text(translate('Delete')),
                             ),
                           ],
+                          onCancel: () => Navigator.pop(context, false),
                         ),
                       ) ??
                       false;
@@ -1664,7 +1632,9 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         };
 
     final selected = _selectedSettingsCategory;
-    if (selected != null && (categoryGroups[selected]?.isNotEmpty ?? false)) {
+    SettingsPage.categoryOpen =
+        selected != null && (categoryGroups[selected]?.isNotEmpty ?? false);
+    if (selected != null && SettingsPage.categoryOpen) {
       return PopScope<void>(
         canPop: false,
         onPopInvokedWithResult: (didPop, result) {
@@ -1809,32 +1779,30 @@ class _CompactSettingsTileAdapter extends StatelessWidget {
       );
     }
 
-    final subtitle = settingsTile.description ?? settingsTile.value;
+    final value = settingsTile.value;
+    // The classic layout needs the space around a value, a row has its own.
+    final subtitle =
+        settingsTile.description ?? (value is Padding ? value.child : value);
+    // Labels line up with the heading, as in the session menus. Only the
+    // account's picture stays in front of its row.
+    final leading = settingsTile.leading is Icon ? null : settingsTile.leading;
     if (settingsTile.tileType == SettingsTileType.switchTile) {
       final onToggle = settingsTile.enabled ? settingsTile.onToggle : null;
-      return SwitchListTile.adaptive(
-        contentPadding: EdgeInsets.zero,
-        visualDensity: VisualDensity.compact,
-        secondary: settingsTile.leading,
-        title: MobileSettingsRowTitle(child: settingsTile.title),
-        subtitle: subtitle == null
-            ? null
-            : MobileSettingsRowSubtitle(child: subtitle),
+      return MobileMenuSwitchRow(
+        title: settingsTile.title,
+        subtitle: subtitle,
+        leading: leading,
         value: settingsTile.initialValue ?? false,
         onChanged: onToggle == null ? null : (value) => onToggle(value),
       );
     }
 
     final onPressed = settingsTile.enabled ? settingsTile.onPressed : null;
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
+    return MobileMenuRow(
+      title: settingsTile.title,
+      subtitle: subtitle,
+      leading: leading,
       enabled: settingsTile.enabled,
-      leading: settingsTile.leading,
-      title: MobileSettingsRowTitle(child: settingsTile.title),
-      subtitle: subtitle == null
-          ? null
-          : MobileSettingsRowSubtitle(child: subtitle),
       trailing:
           _isNavigationArrow(settingsTile.trailing) ||
               (settingsTile.trailing == null && onPressed != null)
@@ -1854,6 +1822,7 @@ void showLanguageSettings(OverlayDialogManager dialogManager) async {
   try {
     final langs = json.decode(await bind.mainGetLangs()) as List<dynamic>;
     var lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+    if (lang.isEmpty) lang = defaultOptionLang;
     dialogManager.show(
       (setState, close, context) {
         setLang(v) async {
@@ -1867,30 +1836,15 @@ void showLanguageSettings(OverlayDialogManager dialogManager) async {
           }
         }
 
-        final isOptFixed = isOptionFixed(kCommConfKeyLang);
-        return CustomAlertDialog(
-          content: Column(
-            children:
-                [
-                  getRadio(
-                    Text(translate('Default')),
-                    defaultOptionLang,
-                    lang,
-                    isOptFixed ? null : setLang,
-                  ),
-                  Divider(color: MyTheme.border),
-                ] +
-                langs.map((e) {
-                  final key = e[0] as String;
-                  final name = e[1] as String;
-                  return getRadio(
-                    Text(translate(name)),
-                    key,
-                    lang,
-                    isOptFixed ? null : setLang,
-                  );
-                }).toList(),
-          ),
+        return MobileSettingsChoiceSheet<String>(
+          title: translate('Language'),
+          choices: [
+            (defaultOptionLang, translate('Default')),
+            for (final e in langs) (e[0] as String, translate(e[1] as String)),
+          ],
+          value: lang,
+          onChanged: isOptionFixed(kCommConfKeyLang) ? null : setLang,
+          onClose: close,
         );
       },
       backDismiss: true,
@@ -1916,30 +1870,16 @@ void showThemeSettings(OverlayDialogManager dialogManager) async {
         }
       }
 
-      final isOptFixed = isOptionFixed(kCommConfKeyTheme);
-      return CustomAlertDialog(
-        content: Column(
-          children: [
-            getRadio(
-              Text(translate('Light')),
-              ThemeMode.light,
-              themeMode,
-              isOptFixed ? null : setTheme,
-            ),
-            getRadio(
-              Text(translate('Dark')),
-              ThemeMode.dark,
-              themeMode,
-              isOptFixed ? null : setTheme,
-            ),
-            getRadio(
-              Text(translate('Follow System')),
-              ThemeMode.system,
-              themeMode,
-              isOptFixed ? null : setTheme,
-            ),
-          ],
-        ),
+      return MobileSettingsChoiceSheet<ThemeMode>(
+        title: translate('Theme'),
+        choices: [
+          (ThemeMode.light, translate('Light')),
+          (ThemeMode.dark, translate('Dark')),
+          (ThemeMode.system, translate('Follow System')),
+        ],
+        value: themeMode,
+        onChanged: isOptionFixed(kCommConfKeyTheme) ? null : setTheme,
+        onClose: close,
       );
     },
     backDismiss: true,
@@ -2067,16 +2007,8 @@ class _CompactDisplaySettingsState extends State<_CompactDisplaySettings> {
         MobileRemoteToggleItem(
           id: 'display-use-texture-rendering',
           value: bind.mainGetUseTextureRender(),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(translate('Use texture rendering')),
-              Text(
-                translate('texture_render_tip'),
-                style: const TextStyle(fontSize: 12),
-              ),
-            ],
-          ),
+          child: Text(translate('Use texture rendering')),
+          subtitle: Text(translate('texture_render_tip')),
           onChanged: (value) {
             if (value == null) return;
             unawaited(
@@ -2170,8 +2102,7 @@ class _CompactDisplaySettingsState extends State<_CompactDisplaySettings> {
     );
     var activeQualityMonitorSettings = qualityMonitorSettings.read();
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    return MobileMenuSurface(
       child: MobileRemoteOptionsContent(
         showTitle: false,
         toggles: _runtimeDisplayToggles(),
@@ -2274,18 +2205,21 @@ class _CompactDisplaySettingsState extends State<_CompactDisplaySettings> {
             value: '',
             items: const [],
             heading: Text(translate('Default trackpad speed')),
-            content: IgnorePointer(
-              ignoring: isOptionFixed(kKeyTrackpadSpeed),
-              child: Opacity(
-                opacity: isOptionFixed(kKeyTrackpadSpeed) ? 0.5 : 1,
-                child: TrackpadSpeedWidget(
-                  value: trackpadSpeed,
-                  onDebouncer: isOptionFixed(kKeyTrackpadSpeed)
-                      ? null
-                      : (value) => remoteToolbarSettings.write(
-                          RemoteToolbarSettingsRegistry.trackpadSpeed,
-                          value,
-                        ),
+            content: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: mobileMenuInset),
+              child: IgnorePointer(
+                ignoring: isOptionFixed(kKeyTrackpadSpeed),
+                child: Opacity(
+                  opacity: isOptionFixed(kKeyTrackpadSpeed) ? 0.5 : 1,
+                  child: TrackpadSpeedWidget(
+                    value: trackpadSpeed,
+                    onDebouncer: isOptionFixed(kKeyTrackpadSpeed)
+                        ? null
+                        : (value) => remoteToolbarSettings.write(
+                            RemoteToolbarSettingsRegistry.trackpadSpeed,
+                            value,
+                          ),
+                  ),
                 ),
               ),
             ),
@@ -2386,7 +2320,10 @@ class _CompactDisplaySettingsState extends State<_CompactDisplaySettings> {
             value: '',
             heading: Text(translate('Codecs')),
             items: const [],
-            content: const CodecSettings(),
+            content: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: mobileMenuInset),
+              child: CodecSettings(),
+            ),
           ),
           MobileRemoteRadioSection(
             id: 'other-default-options',
@@ -2418,10 +2355,8 @@ class _ShowKeyboardForTextFieldSwitchState
 
   @override
   Widget build(BuildContext context) {
-    return SwitchListTile.adaptive(
+    return MobileMenuSwitchRow(
       key: const Key('mobile-setting-show-keyboard-for-text-field'),
-      contentPadding: EdgeInsets.zero,
-      visualDensity: VisualDensity.compact,
       title: Text(translate('Open keyboard for a remote text field')),
       subtitle: Text(translate('show-keyboard-for-text-field-tip')),
       value: _value,
@@ -2476,14 +2411,11 @@ class _CompactDefaultOptionsState extends State<_CompactDefaultOptions> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
+    return MobileMenuGroup(
       children: [
         for (final option in widget.options)
-          SwitchListTile.adaptive(
+          MobileMenuSwitchRow(
             key: Key('mobile-default-option-${option.key}'),
-            contentPadding: EdgeInsets.zero,
-            visualDensity: VisualDensity.compact,
             value: _values[option.key] ?? false,
             title: Text(translate(option.label)),
             onChanged: isOptionFixed(option.key)
@@ -2617,9 +2549,6 @@ SettingsTile _getPopupDialogRadioEntry({
   required List<_RadioEntry> list,
   required _RadioEntryGetter getter,
   required _RadioEntrySetter? asyncSetter,
-  Widget? tail,
-  RxBool? showTail,
-  String? notCloseValue,
 }) {
   RxString groupValue = ''.obs;
   RxString valueText = ''.obs;
@@ -2636,46 +2565,21 @@ SettingsTile _getPopupDialogRadioEntry({
 
   void showDialog() async {
     gFFI.dialogManager.show(
-      (setState, close, context) {
-        final onChanged = asyncSetter == null
-            ? null
-            : (String? value) async {
-                if (value == null) return;
-                await asyncSetter(value);
-                init();
-                if (value != notCloseValue) {
+      (setState, close, context) => Obx(
+        () => MobileSettingsChoiceSheet<String>(
+          title: translate(title),
+          choices: [for (final e in list) (e.value, translate(e.label))],
+          value: groupValue.value,
+          onChanged: asyncSetter == null
+              ? null
+              : (value) async {
+                  await asyncSetter(value);
+                  init();
                   close();
-                }
-              };
-
-        return CustomAlertDialog(
-          content: Obx(
-            () => Column(
-              children: [
-                ...list
-                    .map(
-                      (e) => getRadio(
-                        Text(
-                          translate(e.label),
-                        ),
-                        e.value,
-                        groupValue.value,
-                        onChanged,
-                      ),
-                    )
-                    .toList(),
-                Offstage(
-                  offstage:
-                      !(tail != null &&
-                          showTail != null &&
-                          showTail.value == true),
-                  child: tail,
-                ),
-              ],
-            ),
-          ),
-        );
-      },
+                },
+          onClose: close,
+        ),
+      ),
       backDismiss: true,
       clickMaskDismiss: true,
     );

@@ -5,6 +5,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:get/get.dart';
 
+import '../../mobile/widgets/mobile_modal.dart';
 import '../remote_display_settings.dart';
 import 'raised_segmented_control.dart';
 
@@ -836,11 +837,12 @@ class TrackpadSpeedWidgetState extends State<TrackpadSpeedWidget> {
           ),
         ),
         Expanded(
-          flex: 1,
+          flex: useMobileModalDesign ? 0 : 1,
           child: Row(
             children: [
               SizedBox(
-                width: 56,
+                // Room for four digits at the system's text size.
+                width: 24 + MediaQuery.textScalerOf(context).scale(13) * 32 / 13,
                 child: TextField(
                   controller: _controller,
                   keyboardType: TextInputType.number,

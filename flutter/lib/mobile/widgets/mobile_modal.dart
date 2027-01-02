@@ -1,5 +1,5 @@
 import 'package:flutter/cupertino.dart'
-    show CupertinoButton, CupertinoColors, CupertinoTheme;
+    show CupertinoButton, CupertinoColors, CupertinoSwitch, CupertinoTheme;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -78,6 +78,10 @@ class MobileModalScope extends StatelessWidget {
             contentPadding: EdgeInsets.symmetric(horizontal: mobileMenuInset),
           ),
           dividerTheme: DividerThemeData(color: separator),
+          // The default track has the colour of the surface here.
+          sliderTheme: SliderThemeData(
+            inactiveTrackColor: colors.secondaryContainer,
+          ),
         );
     return MediaQuery(
       data: MediaQuery.of(
@@ -86,6 +90,25 @@ class MobileModalScope extends StatelessWidget {
       child: Theme(data: theme, child: child),
     );
   }
+}
+
+/// The sheets' surface for a whole page.
+class MobileMenuSurface extends StatelessWidget {
+  const MobileMenuSurface({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MobileModalScope(
+    child: Builder(
+      builder: (context) => SizedBox.expand(
+        child: Material(
+          color: Theme.of(context).colorScheme.surface,
+          child: child,
+        ),
+      ),
+    ),
+  );
 }
 
 /// A bounded sheet within the caller's modal overlay. The caller owns results
@@ -374,8 +397,8 @@ class MobileMenuRow extends StatelessWidget {
         child: Row(
           children: [
             if (leading != null) ...[
-              SizedBox(
-                width: 24,
+              ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 24),
                 child: IconTheme.merge(
                   data: IconThemeData(size: 22, color: foreground),
                   child: leading!,
@@ -421,6 +444,44 @@ class MobileMenuRow extends StatelessWidget {
               onPressed: onPressed,
               child: row,
             ),
+    );
+  }
+}
+
+/// A row that toggles a platform switch wherever it is tapped. Screen readers
+/// get the label and the switch as one control.
+class MobileMenuSwitchRow extends StatelessWidget {
+  const MobileMenuSwitchRow({
+    super.key,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+    this.leading,
+  });
+
+  final Widget title;
+  final Widget? subtitle;
+  final Widget? leading;
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final onChanged = this.onChanged;
+    return MergeSemantics(
+      child: MobileMenuRow(
+        title: title,
+        subtitle: subtitle,
+        leading: leading,
+        trailing: ExcludeFocus(
+          child: mobileMenuUsesCupertino(context)
+              ? CupertinoSwitch(value: value, onChanged: onChanged)
+              : Switch(value: value, onChanged: onChanged),
+        ),
+        enabled: onChanged != null,
+        onTap: onChanged == null ? null : () => onChanged(!value),
+      ),
     );
   }
 }

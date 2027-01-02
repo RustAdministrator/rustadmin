@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -17,6 +18,7 @@ bool readMobileToggleValue(WidgetTester tester, Finder finder) {
   final widget = tester.widget<Widget>(finder);
   if (widget is SwitchListTile) return widget.value;
   if (widget is CheckboxListTile) return widget.value ?? false;
+  if (widget is MobileMenuSwitchRow) return widget.value;
   if (widget is MobileMenuRow) {
     final cupertino = find.descendant(
       of: finder,
@@ -1708,4 +1710,74 @@ void main() {
     expect(changedValue, isNotNull);
     expect(changedValue!, greaterThan(100));
   });
+
+  testWidgets('system Back leaves an options section before the page', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => Scaffold(
+                  body: MobileRemoteOptionsContent(
+                    showTitle: false,
+                    radioSections: [
+                      MobileRemoteRadioSection(
+                        id: 'keyboard',
+                        value: '',
+                        items: const [],
+                        heading: const Text('Keyboard'),
+                        content: const Text('Keyboard options'),
+                      ),
+                    ],
+                    toggles: [
+                      MobileRemoteToggleItem(
+                        id: 'texture',
+                        value: true,
+                        child: const Text('Use texture rendering'),
+                        subtitle: const Text('Smoother pictures'),
+                        onChanged: (_) {},
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            child: const Text('Display settings'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Display settings'));
+    await tester.pumpAndSettle();
+    final tip = tester.widget<MobileMenuSwitchRow>(
+      find.byType(MobileMenuSwitchRow),
+    );
+    expect((tip.subtitle as Text).data, 'Smoother pictures');
+    await tester.tap(find.text('Keyboard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keyboard options'), findsOneWidget);
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      // The edge swipe must still leave the page.
+      final route = ModalRoute.of(tester.element(find.text('Keyboard options')));
+      expect(route!.popGestureEnabled, isTrue);
+      return;
+    }
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Keyboard options'), findsNothing);
+    expect(find.text('Keyboard'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Display settings'), findsOneWidget);
+    expect(find.text('Keyboard'), findsNothing);
+  }, variant: const TargetPlatformVariant({
+    TargetPlatform.android,
+    TargetPlatform.iOS,
+  }));
 }
