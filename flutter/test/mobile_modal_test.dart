@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:flutter/cupertino.dart' show CupertinoButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -135,4 +137,96 @@ void main() {
       TargetPlatform.iOS,
     }),
   );
+
+  testWidgets(
+    'a switch row is one control that toggles from its label',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      final changes = <bool>[];
+      Widget row({required bool enabled}) => MaterialApp(
+        home: MobileMenuSurface(
+          child: MobileMenuGroup(
+            children: [
+              MobileMenuSwitchRow(
+                title: const Text('Mute'),
+                subtitle: const Text('No sound from the remote device'),
+                value: false,
+                onChanged: enabled ? changes.add : null,
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpWidget(row(enabled: true));
+
+      await tester.tap(find.text('Mute'));
+      expect(changes, [true]);
+      final node = tester.getSemantics(find.text('Mute')).getSemanticsData();
+      expect(node.label, contains('No sound from the remote device'));
+      expect(node.flagsCollection.isToggled, Tristate.isFalse);
+      expect(node.flagsCollection.isEnabled, Tristate.isTrue);
+
+      await tester.pumpWidget(row(enabled: false));
+      await tester.tap(find.text('Mute'));
+      expect(changes, [true]);
+      expect(
+        tester
+            .getSemantics(find.text('Mute'))
+            .getSemanticsData()
+            .flagsCollection
+            .isEnabled,
+        Tristate.isFalse,
+      );
+      semantics.dispose();
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
+  testWidgets(
+    'a picture in front of a row keeps its shape',
+    (tester) async {
+      const picture = Key('picture');
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: MobileMenuSurface(
+            child: Column(
+              children: [
+                MobileMenuRow(
+                  leading: SizedBox.square(key: picture, dimension: 28),
+                  title: Text('Account'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(tester.getSize(find.byKey(picture)), const Size.square(28));
+    },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
+  testWidgets('slider tracks stand out from the menu surface', (tester) async {
+    for (final brightness in Brightness.values) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: brightness, useMaterial3: false),
+          home: MobileMenuSurface(
+            child: Slider(value: 0.5, onChanged: (_) {}),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final context = tester.element(find.byType(Slider));
+      expect(
+        SliderTheme.of(context).inactiveTrackColor,
+        isNot(Theme.of(context).colorScheme.surface),
+      );
+    }
+  });
 }

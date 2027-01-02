@@ -18,6 +18,7 @@ bool readMobileToggleValue(WidgetTester tester, Finder finder) {
   final widget = tester.widget<Widget>(finder);
   if (widget is SwitchListTile) return widget.value;
   if (widget is CheckboxListTile) return widget.value ?? false;
+  if (widget is MobileMenuSwitchRow) return widget.value;
   if (widget is MobileMenuRow) {
     final cupertino = find.descendant(
       of: finder,
@@ -1737,6 +1738,7 @@ void main() {
                         id: 'texture',
                         value: true,
                         child: const Text('Use texture rendering'),
+                        subtitle: const Text('Smoother pictures'),
                         onChanged: (_) {},
                       ),
                     ],
@@ -1751,6 +1753,10 @@ void main() {
     );
     await tester.tap(find.text('Display settings'));
     await tester.pumpAndSettle();
+    final tip = tester.widget<MobileMenuSwitchRow>(
+      find.byType(MobileMenuSwitchRow),
+    );
+    expect((tip.subtitle as Text).data, 'Smoother pictures');
     await tester.tap(find.text('Keyboard'));
     await tester.pumpAndSettle();
     expect(find.text('Keyboard options'), findsOneWidget);

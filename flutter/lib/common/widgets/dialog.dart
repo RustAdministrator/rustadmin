@@ -202,6 +202,7 @@ void changeWhiteList({Function()? callback}) async {
   final isOptFixed = isOptionFixed(kOptionWhitelist);
   gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Text(translate("IP Whitelisting")),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -292,10 +293,14 @@ Future<String> changeDirectAccessPort(
   final controller = TextEditingController(text: currentPort);
   await gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Text(translate("Change Local Port")),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // With a large system text the address leaves no room for the port.
+          if (useMobileModalDesign && currentIP.isNotEmpty)
+            Text('${translate("Local Address")}: $currentIP'),
           const SizedBox(height: 8.0),
           Row(
             children: [
@@ -306,7 +311,9 @@ Future<String> changeDirectAccessPort(
                         decoration: InputDecoration(
                             hintText: '21118',
                             isCollapsed: true,
-                            prefix: Text('$currentIP : '),
+                            prefix: useMobileModalDesign
+                                ? null
+                                : Text('$currentIP : '),
                             suffix: IconButton(
                                 padding: EdgeInsets.zero,
                                 icon: const Icon(Icons.clear, size: 16),
@@ -359,6 +366,7 @@ Future<String> changePairingPassphrase(
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       preferredContentWidth: credentialDialogWidth(context),
       title: Text(translate(title)),
       content: Column(
@@ -435,6 +443,7 @@ Future<String> changeAutoDisconnectTimeout(String old) async {
   final controller = TextEditingController(text: old);
   await gFFI.dialogManager.show((setState, close, context) {
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Text(translate("Timeout in minutes")),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2377,6 +2386,7 @@ void changeBot({Function()? callback}) async {
     ).workaroundFreezeLinuxMint();
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Text(translate("Telegram bot")),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2437,6 +2447,7 @@ void change2fa({Function()? callback}) async {
     getOnSubmit() => codeField.isReady ? onVerify : null;
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Text(translate("enable-2fa-title")),
       content: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2796,6 +2807,8 @@ void CommonConfirmDialog(OverlayDialogManager dialogManager, String content,
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
+      mobileDecision: true,
       content: Row(
         children: [
           Expanded(
@@ -3141,6 +3154,7 @@ void manageKnownHostsDialog() async {
     }
 
     return CustomAlertDialog(
+      mobilePresentation: useMobileModalDesign,
       title: Text(translate("Stored peer security")),
       content: Obx(
         () => hosts.isEmpty
@@ -3478,7 +3492,7 @@ Widget knownHostsTable(BuildContext context, RxList<KnownHost> hosts,
         scrollDirection: Axis.horizontal,
         child: Obx(() => DataTable(
           dataRowMinHeight: 48,
-          dataRowMaxHeight: 72,
+          dataRowMaxHeight: useMobileModalDesign ? double.infinity : 72,
           columns: [
             DataColumn(
                 label: Checkbox(
