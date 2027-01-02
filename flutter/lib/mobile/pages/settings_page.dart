@@ -34,6 +34,9 @@ import 'home_page.dart';
 import 'scan_page.dart';
 
 class SettingsPage extends StatefulWidget implements PageShape {
+  /// The system's Back closes an open category before the home page takes it.
+  static bool categoryOpen = false;
+
   @override
   final title = translate("Settings");
 
@@ -324,6 +327,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    SettingsPage.categoryOpen = false;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -1664,7 +1668,9 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         };
 
     final selected = _selectedSettingsCategory;
-    if (selected != null && (categoryGroups[selected]?.isNotEmpty ?? false)) {
+    SettingsPage.categoryOpen =
+        selected != null && (categoryGroups[selected]?.isNotEmpty ?? false);
+    if (selected != null && SettingsPage.categoryOpen) {
       return PopScope<void>(
         canPop: false,
         onPopInvokedWithResult: (didPop, result) {

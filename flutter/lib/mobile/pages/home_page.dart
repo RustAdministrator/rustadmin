@@ -63,6 +63,7 @@ class HomePageState extends State<HomePage> {
   Widget build(BuildContext context) {
     return WillPopScope(
         onWillPop: () async {
+          if (SettingsPage.categoryOpen) return true;
           if (_selectedIndex != 0) {
             setState(() {
               _selectedIndex = 0;

@@ -2590,12 +2590,21 @@ class _MobileRemoteOptionsContentState
     final content = sections.isNotEmpty
         ? _buildRadioSections(context, sections)
         : _buildRoot(context);
-    return SingleChildScrollView(
-      key: const Key('mobile-remote-options-scroll'),
-      controller: _scrollController,
-      primary: false,
-      physics: const ClampingScrollPhysics(),
-      child: content,
+    // On a page the system's Back leaves the section first. The session's sheet
+    // is not a route, so this does not apply there. iOS has no such button, and
+    // its back swipe would stop working.
+    return PopScope<void>(
+      canPop: sections.isEmpty || mobileMenuUsesCupertino(context),
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) _showView();
+      },
+      child: SingleChildScrollView(
+        key: const Key('mobile-remote-options-scroll'),
+        controller: _scrollController,
+        primary: false,
+        physics: const ClampingScrollPhysics(),
+        child: content,
+      ),
     );
   }
 }
